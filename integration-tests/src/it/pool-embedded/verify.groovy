@@ -83,7 +83,7 @@ def overlaid = maven(['clean', 'verify', '-Dpool.it.overlay=true', "-Dfaces.spli
         'overlay.log')
 assert overlaid.waitFor(15, TimeUnit.MINUTES) : 'The build with an overlay did not end'
 def overlayLog = new File(basedir, 'overlay.log').text
-assert overlaid.exitValue() == 0 : overlayLog.takeRight(10_000)
+assert overlaid.exitValue() == 0 : overlayLog
 assert overlayLog.contains('Overlaid ')
 assert summary('one-jvm').contains('<skipped>0</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')

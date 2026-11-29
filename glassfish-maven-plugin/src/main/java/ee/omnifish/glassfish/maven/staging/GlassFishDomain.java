@@ -14,11 +14,15 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +34,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import ee.omnifish.glassfish.admin.AsAdmin;
 import ee.omnifish.glassfish.admin.AsAdmin.AsAdminException;
@@ -47,11 +54,14 @@ import static java.util.stream.Collectors.toList;
  * naming a process that's alive, and that is this domain's server: GlassFish
  * passes its server the domain's directory. A stale {@code config/pid}, left
  * by a server that was killed, doesn't count, also when the system has given
- * its number to another process since. Without a {@code config/pid}, the
- * server is found by its command line, as after {@code mvn clean} deleted the
- * install it runs from.
+ * its number to another process since. The domain's servers are also found by
+ * their arguments, as after {@code mvn clean} deleted the install one runs
+ * from, or while one waits for a debugger, before it wrote a
+ * {@code config/pid}.
  */
 public final class GlassFishDomain {
+
+    private static final Logger LOG = LoggerFactory.getLogger(GlassFishDomain.class);
 
     public static final String DOMAIN = "domain1";
 
@@ -79,6 +89,8 @@ public final class GlassFishDomain {
 
     /** How GlassFish passes its server the domain's directory. */
     private static final String INSTANCE_ROOT = "-Dcom.sun.aas.instanceRoot=";
+
+    private static final Charset NATIVE_ENCODING = nativeEncoding();
 
 
     /**
@@ -119,43 +131,91 @@ public final class GlassFishDomain {
     }
 
     /**
-     * The process of the running domain: by its {@code config/pid}, if that
-     * process is alive and this domain's, or, without a {@code config/pid},
-     * by its command line. That finds a server whose install {@code mvn clean}
-     * deleted while it ran, and one that waits for a debugger and has no
-     * {@code config/pid} yet. Where the system doesn't say what a process
-     * runs, only {@code config/pid} finds it; see {@link #isThisDomains}.
+     * The process of the running domain: the one its {@code config/pid}
+     * names, if that's alive and this domain's, and otherwise the oldest of
+     * {@link #processes}. Where the system doesn't say what a process runs,
+     * only {@code config/pid} finds it; see
+     * {@link #isThisDomains(ProcessHandle.Info, Optional, Path)}.
      */
     public Optional<ProcessHandle> process() {
-        Path pidFile = pidFile();
-        if (!Files.exists(pidFile)) {
-            // The oldest: a process the server forks has its command line until it runs what it forked for.
-            return ProcessHandle.allProcesses()
-                    .filter(process -> process.info().commandLine().map(this::runsThisDomain).orElse(false))
-                    .min(Comparator.comparing(process -> process.info().startInstant().orElse(Instant.MAX)));
+        Optional<ProcessHandle> server = byPidFile();
+        if (server.isPresent()) {
+            return server;
         }
+
+        return byArguments().stream().findFirst();
+    }
+
+    /**
+     * Every process that runs the domain: the one its {@code config/pid}
+     * names, if that's alive and this domain's, then each that GlassFish
+     * passed the domain's directory, oldest first. Those include a server
+     * whose install {@code mvn clean} deleted while it ran, and one that
+     * waits for a debugger and has no {@code config/pid} yet, also besides
+     * the one {@code config/pid} names. A {@code config/pid} that's
+     * malformed, or names another process, is passed over.
+     */
+    public List<ProcessHandle> processes() {
+        return processes(byPidFile());
+    }
+
+    /** {@code server}, the process {@code config/pid} names, if any, then the domain's others, oldest first. */
+    private List<ProcessHandle> processes(Optional<ProcessHandle> server) {
+        List<ProcessHandle> processes = new ArrayList<>();
+        server.ifPresent(processes::add);
+        for (ProcessHandle process : byArguments()) {
+            if (!processes.contains(process)) {
+                processes.add(process);
+            }
+        }
+
+        return processes;
+    }
+
+    /** The process {@code config/pid} names, if that's alive and this domain's. */
+    private Optional<ProcessHandle> byPidFile() {
+        Path pidFile = pidFile();
         try {
             long pid = Long.parseLong(Files.readString(pidFile).trim());
             return ProcessHandle.of(pid)
                     .filter(ProcessHandle::isAlive)
-                    .filter(process -> isThisDomains(process.info(), pidFile));
+                    .filter(process -> isThisDomains(process, pidFile));
         } catch (IOException | NumberFormatException e) {
+            // None, as while the domain doesn't run, or one that doesn't name a process.
             return Optional.empty();
         }
     }
 
     /**
-     * Whether the process {@code info} describes, which {@code pidFile}
-     * names, is this domain's server: by its command line, or, where the
-     * system doesn't say what a process runs, as on Windows, by when it
-     * started. GlassFish writes {@code config/pid} after its server started,
-     * while a process that got the number of a server killed since started
-     * after that, by more than {@link #PID_FILE_CLOCK_SLACK}. Package-private
-     * for unit tests.
+     * The processes that GlassFish passed the domain's directory, oldest
+     * first: a process the server forks has its arguments until it runs what
+     * it forked for.
      */
-    boolean isThisDomains(ProcessHandle.Info info, Path pidFile) {
-        if (info.commandLine().isPresent()) {
-            return runsThisDomain(info.commandLine().get());
+    private List<ProcessHandle> byArguments() {
+        List<String> instanceRoots = instanceRoots();
+        return ProcessHandle.allProcesses()
+                .filter(process -> runsThisDomain(process, instanceRoots))
+                .sorted(Comparator.comparing(process -> process.info().startInstant().orElse(Instant.MAX)))
+                .collect(toList());
+    }
+
+    private boolean isThisDomains(ProcessHandle process, Path pidFile) {
+        ProcessHandle.Info info = process.info();
+        return isThisDomains(info, arguments(process.pid(), info), pidFile);
+    }
+
+    /**
+     * Whether the process {@code info} describes, with {@code arguments},
+     * which {@code pidFile} names, is this domain's server: by its
+     * arguments, or, where the system doesn't say what a process runs, as on
+     * Windows, by when it started. GlassFish writes {@code config/pid} after
+     * its server started, while a process that got the number of a server
+     * killed since started after that, by more than
+     * {@link #PID_FILE_CLOCK_SLACK}. Package-private for unit tests.
+     */
+    boolean isThisDomains(ProcessHandle.Info info, Optional<List<String>> arguments, Path pidFile) {
+        if (arguments.isPresent() || info.commandLine().isPresent()) {
+            return runsThisDomain(arguments, info.commandLine());
         }
         try {
             Instant written = Files.getLastModifiedTime(pidFile).toInstant();
@@ -166,11 +226,70 @@ public final class GlassFishDomain {
         }
     }
 
-    /** Whether {@code commandLine} is that of this domain's server, which GlassFish passes the domain's directory. */
-    private boolean runsThisDomain(String commandLine) {
-        String args = commandLine + " ";
+    private static boolean runsThisDomain(ProcessHandle process, List<String> instanceRoots) {
+        ProcessHandle.Info info = process.info();
+        return runsThisDomain(arguments(process.pid(), info), info.commandLine(), instanceRoots);
+    }
+
+    /**
+     * Whether a process with {@code arguments}, or else {@code commandLine},
+     * runs this domain: whether GlassFish passed it the domain's directory,
+     * as the whole argument {@code -Dcom.sun.aas.instanceRoot=} and the
+     * directory, or else in its command line, joined with spaces.
+     * Package-private for unit tests.
+     */
+    boolean runsThisDomain(Optional<List<String>> arguments, Optional<String> commandLine) {
+        return runsThisDomain(arguments, commandLine, instanceRoots());
+    }
+
+    private static boolean runsThisDomain(Optional<List<String>> arguments, Optional<String> commandLine,
+                                          List<String> instanceRoots) {
+        if (arguments.isPresent()) {
+            return arguments.get().stream().anyMatch(instanceRoots::contains);
+        }
+
+        String joined = " " + commandLine.orElse("") + " ";
+        return instanceRoots.stream().anyMatch(instanceRoot -> joined.contains(" " + instanceRoot + " "));
+    }
+
+    /**
+     * The arguments of the process {@code info} describes, where the system
+     * gives them, or else those in its {@code /proc/<pid>/cmdline}: on Linux,
+     * Java gives no arguments for a command line longer than a page, and only
+     * that page as its command line. A GlassFish server's is longer, and has
+     * the domain's directory past the first page when the install's path is
+     * long.
+     */
+    private static Optional<List<String>> arguments(long pid, ProcessHandle.Info info) {
+        Optional<String[]> arguments = info.arguments();
+        if (arguments.isPresent()) {
+            return Optional.of(Arrays.asList(arguments.get()));
+        }
+        try {
+            byte[] cmdline = Files.readAllBytes(Paths.get("/proc", String.valueOf(pid), "cmdline"));
+            // Each ends with a NUL. The program comes first, which Java leaves out of the arguments.
+            List<String> all = Arrays.asList(new String(cmdline, NATIVE_ENCODING).split("\0"));
+            return (all.size() > 1) ? Optional.of(all.subList(1, all.size())) : Optional.empty();
+        } catch (IOException e) {
+            // No /proc, as on macOS and Windows, or none this user may read.
+            return Optional.empty();
+        }
+    }
+
+    /** How Java encodes the arguments of a process it starts, and decodes those it reads. */
+    private static Charset nativeEncoding() {
+        try {
+            return Charset.forName(System.getProperty("sun.jnu.encoding", "UTF-8"));
+        } catch (IllegalArgumentException e) {
+            return StandardCharsets.UTF_8;
+        }
+    }
+
+    /** The argument by which GlassFish passes its server the domain's directory, for each name of that directory. */
+    private List<String> instanceRoots() {
         return names(home.resolve(DOMAIN_CONFIG).getParent()).stream()
-                .anyMatch(domainDir -> args.contains(INSTANCE_ROOT + domainDir + " "));
+                .map(domainDir -> INSTANCE_ROOT + domainDir)
+                .collect(toList());
     }
 
     /**
@@ -439,15 +558,16 @@ public final class GlassFishDomain {
     }
 
     /**
-     * Stop the domain with a local {@code stop-domain}, which checks that it
-     * reaches this domain, and with {@code stop-domain --kill} if this
-     * domain's process still runs after that. Without a {@code config/pid},
-     * which {@code asadmin} needs to find the process, it's asked to end,
-     * and killed if it doesn't. A domain that doesn't run is left alone, also
-     * when another server answers on its admin port.
+     * Stop every process of the domain; see {@link #processes}. The one
+     * {@code config/pid} names gets a local {@code stop-domain}, which checks
+     * that it reaches this domain, and is killed if it still runs after that.
+     * Each other is asked to end, and killed if it doesn't; so is the oldest
+     * when {@code config/pid} names none, as {@code asadmin} needs it to find
+     * the process. A domain that doesn't run is left alone, also when another
+     * server answers on its admin port.
      *
      * @return whether the domain ran
-     * @throws IOException if the domain's process still runs afterwards
+     * @throws IOException if a process of the domain still runs afterwards
      */
     public boolean stop() throws IOException {
         return stopThrough(null);
@@ -471,21 +591,30 @@ public final class GlassFishDomain {
     private boolean stopThrough(Integer adminPort) throws IOException {
         boolean interrupted = Thread.interrupted();
         try {
-            Optional<ProcessHandle> process = process();
-            if (process.isEmpty()) {
+            Optional<ProcessHandle> server = byPidFile();
+            List<ProcessHandle> processes = processes(server);
+            if (processes.isEmpty()) {
                 return false;
             }
 
-            if (Files.exists(pidFile())) {
-                stopDomain(process.get(), adminPort);
+            if (server.isPresent()) {
+                stopDomain(server.get(), adminPort);
             } else {
-                process.get().destroy();
-                if (!hasEnded(process.get())) {
-                    process.get().destroyForcibly();
+                end(processes.get(0));
+            }
+            for (ProcessHandle other : processes.subList(1, processes.size())) {
+                if (end(other)) {
+                    // Such as a server an interrupted build left waiting for a debugger.
+                    LOG.info("Also ended process " + other.pid() + ", which ran " + DOMAIN + " of " + home);
                 }
             }
-            if (!hasEnded(process.get())) {
-                throw new IOException(DOMAIN + " of " + home + " still runs, as process " + process.get().pid()
+            List<String> left = processes().stream()
+                    .filter(process -> !hasEnded(process))
+                    .map(process -> String.valueOf(process.pid()))
+                    .collect(toList());
+            if (!left.isEmpty()) {
+                throw new IOException(DOMAIN + " of " + home + " still runs, as process"
+                        + (left.size() == 1 ? " " : "es ") + String.join(", ", left)
                         + ", after it was stopped and killed");
             }
 
@@ -497,23 +626,45 @@ public final class GlassFishDomain {
         }
     }
 
-    /** {@code stop-domain}, and {@code stop-domain --kill} if {@code process} still runs after that. */
-    private void stopDomain(ProcessHandle process, Integer adminPort) {
-        AsAdmin asadmin = new AsAdmin(home, adminPort);
+    /**
+     * {@code stop-domain}, and a kill through {@code server}'s own handle if
+     * it still runs after that. Not {@code stop-domain --kill}: when the
+     * domain doesn't answer, GlassFish kills the process
+     * {@code config/pid.prev} names with it, whatever process that is by now.
+     */
+    private void stopDomain(ProcessHandle server, Integer adminPort) {
         try {
-            asadmin.run(STOP_TIMEOUT, "stop-domain", DOMAIN);
+            new AsAdmin(home, adminPort).run(STOP_TIMEOUT, "stop-domain", DOMAIN);
         } catch (AsAdminException e) {
             // Killed below, if it still runs.
         }
-        if (hasEnded(process)) {
-            return;
+        if (!hasEnded(server)) {
+            server.destroyForcibly();
+        }
+    }
+
+    /**
+     * Ask {@code process} to end, and kill it if it doesn't, each only while
+     * it runs this domain: the handle's start time keeps a process that got
+     * its number since from being signalled, but not one the server forked
+     * that has run something else since.
+     *
+     * @return whether it ended
+     */
+    private boolean end(ProcessHandle process) {
+        List<String> instanceRoots = instanceRoots();
+        if (!runsThisDomain(process, instanceRoots)) {
+            // Ended already, or runs something else by now.
+            return false;
         }
 
-        try {
-            asadmin.run(STOP_TIMEOUT, "stop-domain", "--kill", DOMAIN);
-        } catch (AsAdminException e) {
-            // Reported by stop, if it still runs.
+        process.destroy();
+        if (!hasEnded(process) && runsThisDomain(process, instanceRoots)) {
+            process.destroyForcibly();
+            return hasEnded(process);
         }
+
+        return !process.isAlive();
     }
 
     /** Whether something answers on {@code port} on this machine. */

@@ -147,6 +147,30 @@ class RunMojoTest {
         assertThat(starting, is(empty()));
     }
 
+    /**
+     * Also when a server of the domain runs without answering on its admin
+     * port, as one that an interrupted run left waiting for a debugger: the
+     * second run fails before it learns that the domain starts, so that
+     * server keeps running.
+     */
+    @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "the fake asadmin is a shell script")
+    void aStartThatFailsOnAServerOfTheDomainTellsNoOneThatTheDomainStarts() throws Exception {
+        List<Integer> starting = new ArrayList<>();
+        GlassFishDomain domain = new GlassFishDomain(
+                FakeDomain.install(home, freePort(), FakeDomain.START + FakeDomain.STOP));
+        Process waiting = FakeDomain.startSuspendedServer(home);
+
+        MojoExecutionException e = assertThrows(MojoExecutionException.class, () -> AbstractStartMojo.start(domain,
+                StagingCommands.NONE, AUTO, false, false, TIMEOUT, (started, adminPort) -> starting.add(adminPort),
+                log));
+
+        assertThat(e.getMessage(), containsString(", as process " + waiting.pid() + ", "));
+        assertThat(starting, is(empty()));
+        assertThat(waiting.isAlive(), is(true));
+        assertThat(FakeDomain.calls(home), is(empty()));
+    }
+
     /** Without a distribution, it would fail on provisioning if it got that far. */
     @Test
     void aProjectThatIsNoApplicationStartsNothing() throws Exception {
@@ -281,5 +305,11 @@ class RunMojoTest {
 
     private long stops() throws IOException {
         return FakeDomain.calls(home).stream().filter(call -> call.contains("stop-domain")).count();
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
     }
 }

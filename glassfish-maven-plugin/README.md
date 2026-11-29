@@ -388,7 +388,11 @@ the same, also from a clean checkout.
 
 - **An occupied admin port:** `start` fails before starting anything when
   something already answers on the domain's admin port. That may be another
-  domain set up with the same port, or this one, still running.
+  domain set up with the same port, or this one, still running. It also
+  fails, naming the process, while a server of this domain runs without
+  answering there, such as one an interrupted build left waiting for a
+  debugger. On Windows, where Java doesn't read other processes' command
+  lines, only the server that `config/pid` names is found that way.
 - **`postBootCommands`**, when staging has them to run, run on this start,
   not on a brief one of their own, and before the `postStartCommands`.
   Some take effect only when GlassFish restarts, such as a JVM option like
@@ -437,17 +441,23 @@ the same, also from a clean checkout.
   interface, as GlassFish's own `*:9009` does, the plugin changes the host
   to `localhost`, since a debugger can run any code in the server. An
   address with another host stays as it is.
-- **`stop`** runs `stop-domain`, and `stop-domain --kill` if the domain's
-  own process still runs after that; it fails when it still runs after
-  both. A domain that doesn't run is fine, also when another server answers
-  on its admin port: `stop` leaves that server alone. `stop` doesn't
-  provision, so it also stops a domain after the pom changed.
+- **`stop`** runs `stop-domain`, and kills the domain's own process if it
+  still runs after that. It doesn't use `stop-domain --kill`, which in
+  GlassFish 7.1 kills the process that `config/pid.prev` names when the
+  domain doesn't answer, whatever process that is by now. `stop` also ends
+  every other server of the domain, asked first, then killed, such as one an
+  interrupted build left waiting for a debugger, and logs each:
+  `Also ended process 12345, which ran domain1 of …`. It fails, naming them,
+  when a server of the domain still runs afterwards. A domain that doesn't
+  run is fine, also when another server answers on its admin port: `stop`
+  leaves that server alone. `stop` doesn't provision, so it also stops a
+  domain after the pom changed.
 - **After `mvn clean`**, which deletes the install while the domain runs from
   it, with `config/pid`, `asadmin` and the staging marker, `stop` finds the
-  server by its command line: the server of a domain in any install in
+  servers by their command line: those of a domain in any install in
   `stageDir`, also when the pom names another distribution by then. It ends
-  it directly: asked first, then killed. Without `clean`, the `config/pid`
-  of that install finds it, also on Windows. On Windows, `clean` can't
+  each directly: asked first, then killed. Without `clean`, the `config/pid`
+  of that install finds the server, also on Windows. On Windows, `clean` can't
   delete the files a running GlassFish keeps open, and Java doesn't read
   other processes' command lines, so there, stop the domain before
   `clean`, as in `mvn glassfish:stop clean`.
@@ -505,7 +515,8 @@ GlassFish stops.
 - **As `start`:** `run` takes the same parameters, such as
   `postStartCommands`, `postBootRestart`, `debug` and `suspend`. It fails on
   an occupied admin port, also when another `run` keeps this domain
-  running, and leaves that domain alone.
+  running, and while a server of the domain runs without answering there,
+  and leaves that server alone.
 - **`-DskipTests`** skips the tests of the `package` that `run` runs, not
   `run` itself.
 - **A multi-module project:** install the modules first, then run the one

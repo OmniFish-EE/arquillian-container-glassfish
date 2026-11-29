@@ -23,10 +23,12 @@ import ee.omnifish.glassfish.maven.staging.GlassFishDomain;
 
 /**
  * Stop {@code domain1} of the GlassFish install that {@code glassfish:start}
- * started: {@code stop-domain}, and {@code stop-domain --kill} if the
- * domain's own process still runs after that. Fails when it still runs after
- * both. A domain that doesn't run is fine, also when another server answers
- * on its admin port; that server keeps running.
+ * started: {@code stop-domain}, and a kill if the domain's own process still
+ * runs after that. Every other process of the domain ends too, such as a
+ * server an interrupted build left waiting for a debugger: asked first, then
+ * killed. Fails, naming them, when one still runs afterwards. A domain that
+ * doesn't run is fine, also when another server answers on its admin port;
+ * that server keeps running.
  *
  * <p>It doesn't provision: it only works out where the install is, from the
  * same parameters, so it also stops a domain after the pom changed. Default

@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.ObjIntConsumer;
 
@@ -161,8 +162,9 @@ abstract class AbstractStartMojo extends AbstractStagingMojo {
 
     /**
      * Called right before {@code domain} starts, to answer on
-     * {@code adminPort}: after the check that nothing answers there yet, and
-     * again before a restart. Does nothing by default.
+     * {@code adminPort}: after the checks that nothing answers there yet, and
+     * that no process of the domain runs, and again before a restart. Does
+     * nothing by default.
      */
     protected void starting(GlassFishDomain domain, int adminPort) {
     }
@@ -200,10 +202,12 @@ abstract class AbstractStartMojo extends AbstractStagingMojo {
      * start that stays: when a restart may follow, the first start isn't
      * suspended, and with {@code AUTO}, {@code suspend} then restarts it. A
      * debugger that would listen on every interface listens on localhost.
-     * Fails before starting anything when its admin port already answers,
-     * and stops the domain again when a command fails with
-     * {@code failOnError}. {@code starting} gets the domain and its admin
-     * port right before each start. Package-private for unit tests.
+     * Fails before starting anything when its admin port already answers, or
+     * a process of the domain runs, also one that doesn't answer there, as
+     * while it waits for a debugger; and stops the domain again when a
+     * command fails with {@code failOnError}. {@code starting} gets the
+     * domain and its admin port right before each start. Package-private for
+     * unit tests.
      *
      * @return the admin port it started on
      */
@@ -221,6 +225,13 @@ abstract class AbstractStartMojo extends AbstractStagingMojo {
             throw new MojoExecutionException("Something already answers on admin port " + adminPort
                     + ": another server, or this domain, started before. Stop it first; glassfish:stop stops "
                     + "this domain.");
+        }
+
+        Optional<ProcessHandle> running = domain.process();
+        if (running.isPresent()) {
+            throw new MojoExecutionException("GlassFish already runs from " + domain.home() + ", as process "
+                    + running.get().pid() + ", without answering on admin port " + adminPort + ", as while it "
+                    + "waits for a debugger. Stop it first; glassfish:stop stops this domain.");
         }
 
         boolean mayRestart = postBootCommands.hasWork() && restart != PostBootRestart.NEVER;
