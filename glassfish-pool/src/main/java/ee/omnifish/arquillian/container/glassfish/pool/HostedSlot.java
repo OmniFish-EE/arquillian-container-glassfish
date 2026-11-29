@@ -80,7 +80,11 @@ final class HostedSlot implements AutoCloseable {
      * Boot {@code embedded} on the leased slot, as {@code configuration}, the
      * configuration of the container that starts it, adds to the slot setup.
      *
-     * @throws IOException if it doesn't start, a command fails with
+     * <p>When it doesn't start, whatever it throws, what it set up is taken
+     * down, and the test JVM can host a GlassFish again.
+     *
+     * @throws IOException if something answers on the slot's ports already,
+     *         GlassFish doesn't start or serve, a command fails with
      *         {@code failOnCommandError}, or this test JVM hosts a GlassFish
      *         on another slot already
      */
@@ -102,7 +106,9 @@ final class HostedSlot implements AutoCloseable {
         EmbeddedWorkDir workDir = null;
         EmbeddedProcesses.Host host = null;
         HostedGlassFish glassfish = null;
+        boolean started = false;
         try {
+            requireFree(ports, embedded, slot);
             workDir = EmbeddedWorkDir.forHost(lease.slotDir(), embedded, ports, path(configuration.getInstanceRoot()),
                     path(configuration.getConfigurationXml()));
             host = EmbeddedProcesses.host(embedded.stageDir(), lease.slotDir(), false);
@@ -118,24 +124,38 @@ final class HostedSlot implements AutoCloseable {
                     poolConfig.setup().failOnCommandError());
             LOG.info("Started GlassFish Embedded in this test JVM, on pool slot " + slot + " (http=" + ports.http()
                     + ")");
+            started = true;
             return hosted;
-        } catch (IOException | RuntimeException e) {
-            if (glassfish != null) {
-                glassfish.close();
+        } catch (PostBootCommands.CommandFailedException e) {
+            throw new IOException(e.getMessage(), e);
+        } finally {
+            if (!started) {
+                if (glassfish != null) {
+                    glassfish.close();
+                }
+                if (host != null) {
+                    host.close();
+                }
+                if (workDir != null) {
+                    workDir.close();
+                }
+                synchronized (HostedSlot.class) {
+                    hostedSlot = 0;
+                }
             }
-            if (host != null) {
-                host.close();
+        }
+    }
+
+    /**
+     * Fail unless the ports GlassFish opens are free, so what answers there
+     * after its start is GlassFish, as for a {@code command-line} child.
+     */
+    private static void requireFree(EmbeddedPorts ports, EmbeddedGlassFish embedded, int slot) throws IOException {
+        for (int port : ports.listening(embedded.isJar())) {
+            if (PoolProvisioner.isPortHealthy(port)) {
+                throw new IOException("Something already answers on port " + port + " of pool slot " + slot
+                        + ", where GlassFish Embedded would start");
             }
-            if (workDir != null) {
-                workDir.close();
-            }
-            synchronized (HostedSlot.class) {
-                hostedSlot = 0;
-            }
-            if (e instanceof PostBootCommands.CommandFailedException) {
-                throw new IOException(e.getMessage(), e);
-            }
-            throw e;
         }
     }
 

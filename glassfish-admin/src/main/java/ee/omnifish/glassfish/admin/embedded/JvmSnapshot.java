@@ -11,7 +11,10 @@
 package ee.omnifish.glassfish.admin.embedded;
 
 import java.security.NoSuchAlgorithmException;
+import java.security.Provider;
+import java.security.Security;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 
 import javax.net.ssl.HostnameVerifier;
@@ -22,8 +25,10 @@ import javax.net.ssl.SSLSocketFactory;
 /**
  * What GlassFish Embedded changes in the JVM that hosts it, and leaves
  * changed after its shutdown: the system properties, of which it sets some
- * thirty, {@code javax.net.ssl.trustStore} among them, and the default TLS
- * context and socket factory, which it replaces with its own. Taken before
+ * thirty, {@code javax.net.ssl.trustStore} among them, the default TLS
+ * context and socket factory, which it replaces with its own, and the
+ * security providers, to which it adds one of its own classes, which its
+ * class loader can no longer load from once it's closed. Taken before
  * GlassFish boots, and restored after its shutdown, so the host finds the
  * JVM as it was: Maven, which may make HTTPS requests of its own after a
  * run, or a test JVM, which may boot GlassFish again.
@@ -34,13 +39,15 @@ final class JvmSnapshot {
     private final SSLContext sslContext;
     private final SSLSocketFactory socketFactory;
     private final HostnameVerifier hostnameVerifier;
+    private final List<Provider> providers;
 
     private JvmSnapshot(Properties properties, SSLContext sslContext, SSLSocketFactory socketFactory,
-            HostnameVerifier hostnameVerifier) {
+            HostnameVerifier hostnameVerifier, List<Provider> providers) {
         this.properties = properties;
         this.sslContext = sslContext;
         this.socketFactory = socketFactory;
         this.hostnameVerifier = hostnameVerifier;
+        this.providers = providers;
     }
 
     static JvmSnapshot take() {
@@ -55,10 +62,13 @@ final class JvmSnapshot {
         }
 
         return new JvmSnapshot(properties, sslContext, HttpsURLConnection.getDefaultSSLSocketFactory(),
-                HttpsURLConnection.getDefaultHostnameVerifier());
+                HttpsURLConnection.getDefaultHostnameVerifier(), List.of(Security.getProviders()));
     }
 
-    /** Put the system properties and the TLS defaults back as they were when this was taken. */
+    /**
+     * Put the system properties, the TLS defaults and the security providers
+     * back as they were when this was taken.
+     */
     void restore() {
         Properties current = System.getProperties();
         for (Object key : new ArrayList<>(current.keySet())) {
@@ -76,5 +86,11 @@ final class JvmSnapshot {
         }
         HttpsURLConnection.setDefaultSSLSocketFactory(socketFactory);
         HttpsURLConnection.setDefaultHostnameVerifier(hostnameVerifier);
+        for (Provider provider : Security.getProviders()) {
+            // By identity: a provider is a Properties, so equals compares contents.
+            if (providers.stream().noneMatch(taken -> taken == provider)) {
+                Security.removeProvider(provider.getName());
+            }
+        }
     }
 }

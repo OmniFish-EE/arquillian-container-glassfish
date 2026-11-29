@@ -12,8 +12,12 @@ package ee.omnifish.glassfish.admin.embedded;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
+
+import java.security.Provider;
+import java.security.Security;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -65,5 +69,24 @@ class JvmSnapshotTest {
         assertThat(SSLContext.getDefault(), sameInstance(context));
         assertThat(HttpsURLConnection.getDefaultSSLSocketFactory(), sameInstance(factory));
         assertThat(HttpsURLConnection.getDefaultHostnameVerifier(), sameInstance(verifier));
+    }
+
+    /** GlassFish adds one of its own, from a class loader that's closed after its stop. */
+    @Test
+    void theSecurityProvidersAreRestored() {
+        Provider before = new Provider("JvmSnapshotTestBefore", "1", "added before the snapshot") { };
+        Security.addProvider(before);
+        try {
+            JvmSnapshot snapshot = JvmSnapshot.take();
+            Security.addProvider(new Provider("JvmSnapshotTestGlassFish", "1", "added by GlassFish") { });
+
+            snapshot.restore();
+
+            assertThat(Security.getProvider("JvmSnapshotTestGlassFish"), nullValue());
+            assertThat(Security.getProvider("JvmSnapshotTestBefore"), notNullValue());
+        } finally {
+            Security.removeProvider("JvmSnapshotTestBefore");
+            Security.removeProvider("JvmSnapshotTestGlassFish");
+        }
     }
 }

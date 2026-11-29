@@ -178,6 +178,7 @@
                         <configuration>
                             <excludes>
                                 <exclude>**/GlassFishContainerRestartTest.java</exclude>
+                                <exclude>**/HostedGlassFishStartTest.java</exclude>
                             </excludes>
                         </configuration>
                     </execution>
@@ -192,6 +193,19 @@
                         </goals>
                         <configuration>
                             <test>GlassFishContainerRestartTest</test>
+                        </configuration>
+                    </execution>
+                    <!--
+                        Also boots GlassFish itself. Its start that fails leaves GlassFish's own
+                        stop thread spinning until the JVM ends, so this JVM is its own too.
+                    -->
+                    <execution>
+                        <id>hosted-start</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <test>HostedGlassFishStartTest</test>
                         </configuration>
                     </execution>
                 </executions>

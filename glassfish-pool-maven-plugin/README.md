@@ -615,6 +615,11 @@ $ mvn glassfish-pool:run
   apply, and `run` says so. To debug the application, debug Maven, as
   `mvnDebug` does. GlassFish logs on Maven's console, through
   `java.util.logging`.
+- **What the start checks:** nothing may answer on the slot's HTTP and
+  HTTPS ports before GlassFish boots, and after its start, each must accept
+  a connection within 30 seconds. GlassFish says it started also when a
+  listener failed: then it logs `NCLS-CORE-00019`, "Shutting down server due
+  to startup exception", with the reason, and `run` fails, naming the port.
 - **Ending it:** Ctrl+C stops GlassFish and hands the slot back.
   `glassfish-pool:down` from another terminal asks the run to stop, through
   a file in the slot's directory that the run watches, as it can't end the
@@ -622,9 +627,10 @@ $ mvn glassfish-pool:run
   goal then returns, so a later goal of the same invocation still runs. A
   GlassFish that doesn't stop can't be killed apart from Maven.
 - **What Maven's JVM gets back:** GlassFish sets some thirty system
-  properties, and replaces the JVM's default TLS context with one that
-  trusts the pool's truststore. When it stops, those are as they were, so
-  Maven's own HTTPS requests work after the run. What GlassFish changed in
+  properties, replaces the JVM's default TLS context with one that trusts
+  the pool's truststore, and adds a security provider of its own. When it
+  stops, those are as they were, so Maven's own HTTPS requests work after
+  the run. What GlassFish changed in
   the configuration of `java.util.logging` stays, which is harmless for
   `mvn`, which exits after the run.
 - **mvnd:** its daemon would keep what GlassFish leaves in the JVM for its
@@ -769,7 +775,15 @@ runs.
 - **What the test JVM checks:** the Arquillian Container fails at its start
   when GlassFish isn't on the class path, when another JAR masks the staged
   one, or when the JVM lacks a module option, and says what to add.
-  Without the extension, give failsafe those three things yourself.
+  Without the extension, give failsafe those three things yourself. It also
+  fails when something answers on the slot's HTTP or HTTPS port before
+  GlassFish boots, or when one of them doesn't accept a connection within
+  30 seconds after GlassFish's start. That's a check that the port answers,
+  not of what answers: GlassFish says it started also when a listener
+  failed, and logs why as `NCLS-CORE-00019`, "Shutting down server due to
+  startup exception". After such a failure, GlassFish 7.1, 8.0 and 9.0's
+  milestones leave a thread of their own that keeps a processor busy until
+  the test JVM exits.
 - **One GlassFish per test JVM:** containers that share a slot, through
   `slotGroup`, share its GlassFish. A container on another slot of the same
   test JVM fails at its start; give it the same `slotGroup`, or use
@@ -794,9 +808,9 @@ runs.
   context with one that trusts the pool's truststore copy, which the
   application uses, and so do the tests' own HTTPS requests while it runs.
 - **What the JVM gets back:** after the stop, the JVM's system properties,
-  of which GlassFish sets some thirty, and its default TLS context are as
-  they were. What GlassFish changed in the configuration of
-  `java.util.logging` stays.
+  of which GlassFish sets some thirty, its default TLS context and its
+  security providers are as they were, also after a start that failed.
+  What GlassFish changed in the configuration of `java.util.logging` stays.
 - **The stage directory** records the test JVM as a host while GlassFish
   runs, so staging doesn't replace what it runs from. The pool never ends
   a test JVM: `down` and the stop after the build leave it, and `status`

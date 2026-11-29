@@ -173,10 +173,11 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
             warnAboutMissingSettings(ports);
             warnAboutPostStartCommands();
             runPostBootCommands(ports);
-        } catch (RuntimeException | LifecycleException e) {
+        } catch (RuntimeException | Error | LifecycleException e) {
             // Arquillian does not call stop() for a container whose start()
             // threw, so roll back the lease here — otherwise a shared handle
             // leaks a registry refcount (and the slot lock) for the JVM lifetime.
+            // Also on an Error, such as a LinkageError while GlassFish boots.
             releaseHandle();
             throw e;
         }
