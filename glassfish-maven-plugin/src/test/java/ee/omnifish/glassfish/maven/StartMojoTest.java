@@ -226,6 +226,23 @@ class StartMojoTest {
         }
     }
 
+    /** As one that an interrupted build left waiting for a debugger: it doesn't answer on the admin port. */
+    @Test
+    void startFailsBeforeStartingAnythingWhileAServerOfTheDomainRuns() throws Exception {
+        int adminPort = freePort();
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, adminPort, FakeDomain.START));
+        Process waiting = FakeDomain.startSuspendedServer(home);
+
+        MojoExecutionException e = assertThrows(MojoExecutionException.class,
+                () -> StartMojo.start(domain, StagingCommands.NONE, AUTO, false, false, TIMEOUT, log));
+
+        assertThat(e.getMessage(), equalTo("GlassFish already runs from " + home + ", as process " + waiting.pid()
+                + ", without answering on admin port " + adminPort + ", as while it waits for a debugger. Stop it "
+                + "first; glassfish:stop stops this domain."));
+        assertThat(FakeDomain.calls(home), is(empty()));
+        assertThat(waiting.isAlive(), is(true));
+    }
+
     /** start checks them before it provisions or starts anything, so there's no server to stop again. */
     @Test
     void aPostStartCommandThatCanNotBeReadIsRejected() {

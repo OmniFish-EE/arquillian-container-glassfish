@@ -172,8 +172,9 @@ public class RunMojo extends AbstractStartMojo {
 
     /**
      * Mirror the domain's log from its first start on, and from then on, stop
-     * it when this goal ends: after the check that nothing answers on its
-     * admin port, so a domain another run started is left alone.
+     * it when this goal ends: after the checks that nothing answers on its
+     * admin port, and that no process of the domain runs, so a domain another
+     * run started is left alone, also while it waits for a debugger.
      */
     @Override
     protected void starting(GlassFishDomain domain, int adminPort) {

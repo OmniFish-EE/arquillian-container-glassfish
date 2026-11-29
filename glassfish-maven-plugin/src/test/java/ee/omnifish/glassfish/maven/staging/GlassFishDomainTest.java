@@ -17,19 +17,25 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 @DisabledOnOs(value = OS.WINDOWS, disabledReason = "the fake asadmin is a shell script")
 class GlassFishDomainTest {
+
+    /** How long a stopped stand-in may take to end: one that's asked to end does at once. */
+    private static final Duration EXIT_WAIT = Duration.ofSeconds(2);
 
     @TempDir
     Path home;
@@ -79,8 +85,8 @@ class GlassFishDomainTest {
         Path pidFile = Files.writeString(home.resolve(GlassFishStaging.DOMAIN_CONFIG).resolve("pid"), "1");
         Instant written = Files.getLastModifiedTime(pidFile).toInstant();
 
-        assertThat(domain.isThisDomains(startedAt(written.minusSeconds(5)), pidFile), is(true));
-        assertThat(domain.isThisDomains(startedAt(written.plusSeconds(5)), pidFile), is(false));
+        assertThat(domain.isThisDomains(startedAt(written.minusSeconds(5)), Optional.empty(), pidFile), is(true));
+        assertThat(domain.isThisDomains(startedAt(written.plusSeconds(5)), Optional.empty(), pidFile), is(false));
     }
 
     /**
@@ -94,7 +100,7 @@ class GlassFishDomainTest {
         Path pidFile = Files.writeString(home.resolve(GlassFishStaging.DOMAIN_CONFIG).resolve("pid"), "1");
         Instant written = Files.getLastModifiedTime(pidFile).toInstant();
 
-        assertThat(domain.isThisDomains(startedAt(written.plusMillis(16)), pidFile), is(true));
+        assertThat(domain.isThisDomains(startedAt(written.plusMillis(16)), Optional.empty(), pidFile), is(true));
     }
 
     /** A system property can set the admin port; GlassFish starts with it all the same. */
@@ -200,28 +206,187 @@ class GlassFishDomainTest {
         }
     }
 
+    /**
+     * Through its own handle, not with stop-domain --kill: when the domain
+     * doesn't answer, GlassFish 7.1 kills the process config/pid.prev names
+     * with it, whatever process that is by now.
+     */
     @Test
-    void aDomainThatKeepsRunningIsKilled() throws Exception {
+    void aDomainThatKeepsRunningIsKilledThroughItsHandle() throws Exception {
         GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.START
-                + "  *--kill*) kill -9 $(cat \"$PID\") ;;\n"), Duration.ofSeconds(2));
-        domain.start(false, false, Duration.ofSeconds(30));
+                + "  *--kill*) kill -9 $(cat \"$PID.prev\") ;;\n"), EXIT_WAIT);
+        Process unrelated = FakeDomain.startIdle();
+        try {
+            Files.writeString(pidFile().resolveSibling("pid.prev"), String.valueOf(unrelated.pid()));
+            domain.start(false, false, Duration.ofSeconds(30));
+            ProcessHandle server = domain.process().orElseThrow();
 
-        assertThat(domain.stop(), is(true));
+            assertThat(domain.stop(), is(true));
 
-        assertThat(domain.isRunning(), is(false));
-        assertThat(FakeDomain.calls(home), equalTo(List.of("--terse start-domain --timeout 90 domain1",
-                "--terse stop-domain domain1", "--terse stop-domain --kill domain1")));
+            assertThat(server.isAlive(), is(false));
+            assertThat(unrelated.isAlive(), is(true));
+            assertThat(FakeDomain.calls(home), equalTo(List.of("--terse start-domain --timeout 90 domain1",
+                    "--terse stop-domain domain1")));
+        } finally {
+            unrelated.destroyForcibly().waitFor();
+        }
     }
 
+    /** As when something keeps the domain running, and starts it again: the stop fails, and names that server. */
     @Test
-    void aDomainThatSurvivesTheKillFailsTheStop() throws Exception {
-        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.START),
-                Duration.ofSeconds(1));
+    void aServerThatRunsAfterTheStopFailsIt() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(
+                FakeDomain.install(home, freePort(), FakeDomain.START + FakeDomain.STOP_STARTS_ANOTHER), EXIT_WAIT);
         domain.start(false, false, Duration.ofSeconds(30));
 
         IOException e = assertThrows(IOException.class, domain::stop);
 
-        assertThat(e.getMessage(), containsString("still runs"));
+        assertThat(e.getMessage(), equalTo(GlassFishDomain.DOMAIN + " of " + home + " still runs, as process "
+                + domain.process().orElseThrow().pid() + ", after it was stopped and killed"));
+    }
+
+    /**
+     * As after mvn clean, with a server an interrupted build left waiting
+     * for a debugger besides: both run this domain, so both end.
+     */
+    @Test
+    void withoutAPidFileStopEndsEveryServerOfTheDomain() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.STOP),
+                EXIT_WAIT);
+        Process waiting = FakeDomain.startSuspendedServer(home);
+        Process server = FakeDomain.startSuspendedServer(home);
+
+        assertThat(domain.processes().size(), equalTo(2));
+        assertThat(domain.stop(), is(true));
+
+        assertThat(waiting.waitFor(5, TimeUnit.SECONDS), is(true));
+        assertThat(server.waitFor(5, TimeUnit.SECONDS), is(true));
+        assertThat(FakeDomain.calls(home), is(empty()));
+    }
+
+    /** As when a second start began while a server of the domain waited for a debugger. */
+    @Test
+    void stopAlsoEndsAServerOfTheDomainThatThePidFileDoesNotName() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(
+                FakeDomain.install(home, freePort(), FakeDomain.START + FakeDomain.STOP), EXIT_WAIT);
+        Process waiting = FakeDomain.startSuspendedServer(home);
+        domain.start(false, false, Duration.ofSeconds(30));
+        ProcessHandle server = domain.process().orElseThrow();
+
+        assertThat(domain.stop(), is(true));
+
+        assertThat(server.isAlive(), is(false));
+        assertThat(waiting.waitFor(5, TimeUnit.SECONDS), is(true));
+        assertThat(FakeDomain.calls(home), equalTo(List.of("--terse start-domain --timeout 90 domain1",
+                "--terse stop-domain domain1")));
+    }
+
+    /** It names no process, so stop-domain can't stop one; the domain's servers are found by their arguments. */
+    @Test
+    void aMalformedPidFileIsPassedOver() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.STOP),
+                EXIT_WAIT);
+        Process waiting = FakeDomain.startSuspendedServer(home);
+        Process server = FakeDomain.startSuspendedServer(home);
+        Files.writeString(pidFile(), "not a pid");
+
+        assertThat(domain.stop(), is(true));
+
+        assertThat(waiting.waitFor(5, TimeUnit.SECONDS), is(true));
+        assertThat(server.waitFor(5, TimeUnit.SECONDS), is(true));
+        assertThat(FakeDomain.calls(home), is(empty()));
+    }
+
+    @Test
+    void aPidFileThatNamesAnotherDomainsServerIsPassedOverAndThatServerLeftAlone() throws Exception {
+        Process otherServer = FakeDomain.startServer(home.resolve("other"));
+        try {
+            GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.STOP),
+                    EXIT_WAIT);
+            Process waiting = FakeDomain.startSuspendedServer(home);
+            Process server = FakeDomain.startSuspendedServer(home);
+            Files.writeString(pidFile(), String.valueOf(otherServer.pid()));
+
+            assertThat(domain.stop(), is(true));
+
+            assertThat(waiting.waitFor(5, TimeUnit.SECONDS), is(true));
+            assertThat(server.waitFor(5, TimeUnit.SECONDS), is(true));
+            assertThat(otherServer.isAlive(), is(true));
+            assertThat(FakeDomain.calls(home), is(empty()));
+        } finally {
+            otherServer.destroyForcibly().waitFor();
+        }
+    }
+
+    @Test
+    void aServerOfAnotherDomainIsLeftAlone() throws Exception {
+        Process otherServer = FakeDomain.startSuspendedServer(home.resolve("other"));
+        try {
+            GlassFishDomain domain = new GlassFishDomain(
+                    FakeDomain.install(home, freePort(), FakeDomain.START + FakeDomain.STOP));
+            domain.start(false, false, Duration.ofSeconds(30));
+
+            assertThat(domain.stop(), is(true));
+
+            assertThat(domain.isRunning(), is(false));
+            assertThat(otherServer.isAlive(), is(true));
+        } finally {
+            otherServer.destroyForcibly().waitFor();
+        }
+    }
+
+    /** Where the system gives the arguments, they're compared whole. */
+    @Test
+    void anArgumentThatOnlyStartsWithTheDomainsDirectoryIsAnothers() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), FakeDomain.STOP));
+        Process other = FakeDomain.startIdle("-Dcom.sun.aas.instanceRoot=" + domainDir() + " -Dother=1");
+        try {
+            assertThat(domain.processes(), is(empty()));
+            assertThat(domain.stop(), is(false));
+            assertThat(other.isAlive(), is(true));
+        } finally {
+            other.destroyForcibly().waitFor();
+        }
+    }
+
+    /** Where the system gives only the command line, joined with spaces, the argument is looked for between spaces. */
+    @Test
+    void withOnlyItsCommandLineTheDomainsDirectoryIsLookedForBetweenSpaces() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), ""));
+        String instanceRoot = "-Dcom.sun.aas.instanceRoot=" + domainDir();
+
+        assertThat(domain.runsThisDomain(Optional.empty(), Optional.of("java " + instanceRoot + " Main")), is(true));
+        assertThat(domain.runsThisDomain(Optional.empty(), Optional.of("java " + instanceRoot)), is(true));
+        assertThat(domain.runsThisDomain(Optional.empty(), Optional.of("java " + instanceRoot + "0 Main")), is(false));
+        assertThat(domain.runsThisDomain(Optional.empty(), Optional.of("java -Dx" + instanceRoot + " Main")),
+                is(false));
+    }
+
+    /**
+     * On Linux, Java gives no arguments for a command line longer than a
+     * page, and only that page as its command line. A GlassFish server's is
+     * longer, with the domain's directory past the first page when the
+     * install's path is long; /proc has them all.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aServerWhoseDomainsDirectoryComesAfterTheFirstPageIsFound() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(FakeDomain.install(home, freePort(), ""));
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            args.add("-Dfiller" + i + "=" + "x".repeat(80));
+        }
+        args.add("-Dcom.sun.aas.instanceRoot=" + domainDir());
+        Process server = FakeDomain.startIdle(args.toArray(String[]::new));
+        try {
+            Files.writeString(pidFile(), String.valueOf(server.pid()));
+            assertThat(domain.process().map(ProcessHandle::pid), equalTo(Optional.of(server.pid())));
+
+            Files.delete(pidFile());
+            assertThat(domain.process().map(ProcessHandle::pid), equalTo(Optional.of(server.pid())));
+        } finally {
+            server.destroyForcibly().waitFor();
+        }
     }
 
     @Test
@@ -322,6 +487,14 @@ class GlassFishDomainTest {
                 return Optional.empty();
             }
         };
+    }
+
+    private Path domainDir() {
+        return home.resolve(GlassFishStaging.DOMAIN_CONFIG).getParent();
+    }
+
+    private Path pidFile() {
+        return home.resolve(GlassFishStaging.DOMAIN_CONFIG).resolve("pid");
     }
 
     private static void deleteInstall(Path install) throws IOException {
