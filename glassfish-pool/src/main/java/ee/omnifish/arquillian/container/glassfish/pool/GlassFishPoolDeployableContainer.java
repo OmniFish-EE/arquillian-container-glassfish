@@ -11,8 +11,7 @@
 package ee.omnifish.arquillian.container.glassfish.pool;
 
 import java.io.IOException;
-import java.net.URISyntaxException;
-import java.nio.file.Files;
+import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
@@ -94,9 +93,13 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
     private static final AtomicBoolean POST_START_WARNED = new AtomicBoolean();
     private static final AtomicBoolean SETTINGS_CHECKED = new AtomicBoolean();
     private static final AtomicBoolean RESTART_SKIP_LOGGED = new AtomicBoolean();
+    private static final AtomicBoolean OWN_GLASSFISH_WARNED = new AtomicBoolean();
 
     /** The class through which a test JVM hosts GlassFish, which only GlassFish's class path has. */
     private static final String RUNTIME_CLASS = "org.glassfish.embeddable.GlassFishRuntime";
+
+    /** The service GlassFish's runtime registers itself as, which the embeddable API alone doesn't. */
+    private static final String RUNTIME_BUILDER = "org.glassfish.embeddable.spi.RuntimeBuilder";
 
     private GlassFishPoolConfiguration configuration;
     private PoolConfig poolConfig;
@@ -228,32 +231,25 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
     }
 
     /**
-     * Fail unless this test JVM can host the pool's GlassFish: it's on the
-     * class path, and nothing else masks it there, and the JVM has GlassFish's
-     * module options. With {@code <extensions>true</extensions>}, the pool
-     * plugin adds both to Failsafe.
+     * Fail unless this test JVM can host the pool's GlassFish: it has
+     * GlassFish's embeddable API, which the container calls GlassFish
+     * through, and the JVM has GlassFish's module options, which, with
+     * {@code <extensions>true</extensions>}, the pool plugin adds to
+     * Failsafe. GlassFish itself loads from the stage directory, with a class
+     * loader of its own.
      */
     private static void requireHostable(EmbeddedGlassFish glassfish, Path poolDir) throws LifecycleException {
         ClassLoader loader = GlassFishPoolDeployableContainer.class.getClassLoader();
-        Path source;
         try {
-            Class<?> runtime = Class.forName(RUNTIME_CLASS, false, loader);
-            source = Paths.get(runtime.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Class.forName(RUNTIME_CLASS, false, loader);
         } catch (ClassNotFoundException | LinkageError e) {
-            throw new LifecycleException("GlassFish Embedded isn't on this test JVM's class path. With "
-                    + "<extensions>true</extensions>, the pool plugin adds it to failsafe's additionalClasspathElements; "
-                    + "without, add " + glassfish.classPathJar() + " there.", e);
-        } catch (URISyntaxException | RuntimeException e) {
-            throw new LifecycleException("Could not tell where this test JVM's GlassFish Embedded comes from: "
-                    + e.getMessage(), e);
+            throw new LifecycleException("GlassFish's embeddable API isn't on this test JVM's class path. It comes "
+                    + "with arquillian-glassfish-server-pool, as org.glassfish.main.common:simple-glassfish-api: don't "
+                    + "exclude it.", e);
         }
+        warnAboutOwnGlassFish(loader);
 
         try {
-            if (glassfish.classPath().stream().noneMatch(entry -> isSameFile(entry, source))) {
-                throw new LifecycleException("This test JVM runs GlassFish from " + source + ", which masks the "
-                        + "GlassFish Embedded the pool staged, " + glassfish.launcher() + ", and its overlays. Remove "
-                        + "that dependency from the tests, or exclude it with failsafe's classpathDependencyExcludes.");
-            }
             List<String> missing = ModuleOptions.missing(glassfish.moduleOptions(), loader.getUnnamedModule());
             if (!missing.isEmpty()) {
                 throw new LifecycleException("This test JVM lacks the module options GlassFish Embedded needs. With "
@@ -265,11 +261,22 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
         }
     }
 
-    private static boolean isSameFile(Path a, Path b) {
-        try {
-            return Files.isSameFile(a, b);
-        } catch (IOException e) {
-            return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
+    /**
+     * Warn once when the tests have a GlassFish of their own, as a dependency
+     * on {@code glassfish-embedded-all} gives them: GlassFish's
+     * {@code RuntimeBuilder} service file marks it, which the embeddable API
+     * alone doesn't have. The GlassFish that runs doesn't see it, but the
+     * tests' own code does, and its {@code jndi.properties} sends a test's
+     * {@code new InitialContext()} to that copy's naming rather than the
+     * running one's.
+     */
+    private static void warnAboutOwnGlassFish(ClassLoader loader) {
+        URL builder = loader.getResource("META-INF/services/" + RUNTIME_BUILDER);
+        if (builder != null && OWN_GLASSFISH_WARNED.compareAndSet(false, true)) {
+            LOG.warning("The tests' class path has a GlassFish of its own, at " + builder + ". The GlassFish the pool "
+                    + "staged runs in a class loader of its own and doesn't see it, but the tests' own code does: a "
+                    + "test's new InitialContext() goes to that copy's naming, for one. Unless the tests need it, "
+                    + "exclude it with failsafe's classpathDependencyExcludes.");
         }
     }
 

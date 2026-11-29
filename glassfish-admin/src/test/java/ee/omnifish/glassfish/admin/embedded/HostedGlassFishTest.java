@@ -12,6 +12,7 @@ package ee.omnifish.glassfish.admin.embedded;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
@@ -22,8 +23,11 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
 
 import org.glassfish.embeddable.BootstrapProperties;
+import org.glassfish.embeddable.GlassFish;
 import org.glassfish.embeddable.GlassFishRuntime;
 import org.glassfish.embeddable.spi.RuntimeBuilder;
 
@@ -75,11 +79,13 @@ class HostedGlassFishTest {
     void aGlassFishThatThrowsAnErrorLeavesTheJvmAsItWas() throws Exception {
         Path services = Files.createDirectories(tmp.resolve("META-INF/services"));
         Files.writeString(services.resolve(RuntimeBuilder.class.getName()), FailingBuilder.class.getName());
-        HostedGlassFish.Settings settings = new HostedGlassFish.Settings().systemProperty("hosted.glassfish.test", "set");
+        HostedGlassFish.Settings settings = new HostedGlassFish.Settings()
+                .systemProperty("hosted.glassfish.test", "set");
         ClassLoader caller = Thread.currentThread().getContextClassLoader();
 
         try (URLClassLoader loader = new URLClassLoader(new URL[] {tmp.toUri().toURL()}, getClass().getClassLoader())) {
-            NoClassDefFoundError e = assertThrows(NoClassDefFoundError.class, () -> HostedGlassFish.start(loader, settings));
+            NoClassDefFoundError e = assertThrows(NoClassDefFoundError.class,
+                    () -> HostedGlassFish.start(loader, settings));
 
             assertThat(e.getMessage(), equalTo(FailingBuilder.MESSAGE));
             assertThat(System.getProperty("hosted.glassfish.test"), nullValue());
@@ -102,5 +108,31 @@ class HostedGlassFishTest {
         public boolean handles(BootstrapProperties properties) {
             return true;
         }
+    }
+
+    /**
+     * GlassFish shares its embeddable API with the host, which calls it, and
+     * nothing else: the host's copy of a subpackage's type, such as
+     * web-embed-api's Context, which extends GlassFish's ServletContext,
+     * would clash with GlassFish's own.
+     */
+    @Test
+    void glassFishSharesOnlyItsEmbeddableApiWithTheHost() throws Exception {
+        Class<?> hostsContext = Class.forName("org.glassfish.embeddable.web.Context");
+        List<Path> classPath = List.of(jarOf(hostsContext), jarOf(Class.forName("jakarta.servlet.ServletContext")));
+
+        try (URLClassLoader glassfish = HostedGlassFish.classLoader(classPath)) {
+            assertThat(glassfish.loadClass(GlassFishRuntime.class.getName()), sameInstance(GlassFishRuntime.class));
+            assertThat(glassfish.loadClass(GlassFish.Status.class.getName()), sameInstance(GlassFish.Status.class));
+            assertThat(glassfish.loadClass(RuntimeBuilder.class.getName()), sameInstance(RuntimeBuilder.class));
+
+            Class<?> context = glassfish.loadClass(hostsContext.getName());
+            assertThat(context, not(sameInstance(hostsContext)));
+            assertThat(context.getClassLoader(), sameInstance(glassfish));
+        }
+    }
+
+    private static Path jarOf(Class<?> type) throws Exception {
+        return Paths.get(type.getProtectionDomain().getCodeSource().getLocation().toURI());
     }
 }

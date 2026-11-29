@@ -10,12 +10,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 
 import javax.tools.ToolProvider;
+
+import org.glassfish.embeddable.spi.RuntimeBuilder;
 
 /**
  * Stands in for GlassFish Embedded: a runnable JAR whose main class logs a
@@ -92,6 +95,49 @@ final class FakeEmbedded {
              JarOutputStream entries = new JarOutputStream(out, manifest)) {
             entries.putNextEntry(new JarEntry("FakeUberMain.class"));
             entries.write(Files.readAllBytes(classes.resolve("FakeUberMain.class")));
+            entries.closeEntry();
+            entries.putNextEntry(new JarEntry("org/glassfish/embed/domain.xml"));
+            entries.write(DOMAIN_XML.getBytes());
+            entries.closeEntry();
+        }
+        return jar;
+    }
+
+    /** What {@link #failingJar}'s GlassFish runtime throws, as one that misses a class of its own does. */
+    static final String MISSING_CLASS = "org/glassfish/grizzly/threadpool/ThreadPoolInfo";
+
+    private static final String FAILING_BUILDER = "import org.glassfish.embeddable.BootstrapProperties;\n"
+            + "import org.glassfish.embeddable.GlassFishRuntime;\n"
+            + "public class FailingBuilder implements org.glassfish.embeddable.spi.RuntimeBuilder {\n"
+            + "    public GlassFishRuntime build(BootstrapProperties properties, ClassLoader classLoader) {\n"
+            + "        throw new NoClassDefFoundError(\"" + MISSING_CLASS + "\");\n"
+            + "    }\n"
+            + "    public boolean handles(BootstrapProperties properties) {\n"
+            + "        return true;\n"
+            + "    }\n"
+            + "}\n";
+
+    /**
+     * A JAR, built in {@code dir}, whose GlassFish runtime throws a
+     * {@code NoClassDefFoundError} as it boots, as a GlassFish whose class path
+     * mixes versions does.
+     */
+    static Path failingJar(Path dir) throws Exception {
+        Path source = Files.createDirectories(dir.resolve("src")).resolve("FailingBuilder.java");
+        Files.writeString(source, FAILING_BUILDER);
+        Path classes = Files.createDirectories(dir.resolve("classes"));
+        Path api = Paths.get(RuntimeBuilder.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        assertThat(ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", classes.toString(), "-cp",
+                api.toString(), source.toString()), equalTo(0));
+
+        Path jar = dir.resolve("glassfish-embedded-all-9.0.0.jar");
+        try (OutputStream out = Files.newOutputStream(jar);
+             JarOutputStream entries = new JarOutputStream(out)) {
+            entries.putNextEntry(new JarEntry("FailingBuilder.class"));
+            entries.write(Files.readAllBytes(classes.resolve("FailingBuilder.class")));
+            entries.closeEntry();
+            entries.putNextEntry(new JarEntry("META-INF/services/" + RuntimeBuilder.class.getName()));
+            entries.write("FailingBuilder".getBytes());
             entries.closeEntry();
             entries.putNextEntry(new JarEntry("org/glassfish/embed/domain.xml"));
             entries.write(DOMAIN_XML.getBytes());

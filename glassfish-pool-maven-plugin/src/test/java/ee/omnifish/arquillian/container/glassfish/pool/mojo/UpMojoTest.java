@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -214,8 +215,8 @@ class UpMojoTest {
 
     /**
      * With in-process, up sets what the extension refers to in failsafe's
-     * configuration: the JAR that names GlassFish's class path, and its
-     * module options, replacing the empty ones the extension defaulted.
+     * configuration: GlassFish's module options, replacing the empty ones
+     * the extension defaulted. GlassFish loads from the stage directory.
      */
     @Test
     void anInProcessPoolPublishesWhatTheTestJvmsHostItWith(@TempDir Path tmp) throws Exception {
@@ -236,8 +237,7 @@ class UpMojoTest {
         UpMojo.publishHosting(properties, new PoolConfig(pool, null, 1, PoolConfig.DEFAULT_ADMIN_BASE,
                 PoolConfig.DEFAULT_PORT_STRIDE));
 
-        assertEquals(jar.getParent().resolve("embedded-classpath.jar").toAbsolutePath().toString(),
-                properties.getProperty(UpMojo.EMBEDDED_CLASSPATH));
+        assertEquals(Set.of(UpMojo.EMBEDDED_JVM_OPTIONS), properties.stringPropertyNames());
         assertEquals("--add-opens=java.base/java.lang=ALL-UNNAMED", properties.getProperty(UpMojo.EMBEDDED_JVM_OPTIONS));
     }
 

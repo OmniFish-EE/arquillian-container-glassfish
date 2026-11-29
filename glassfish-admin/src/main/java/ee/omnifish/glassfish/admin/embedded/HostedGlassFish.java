@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.glassfish.embeddable.BootstrapProperties;
 import org.glassfish.embeddable.CommandResult;
@@ -39,9 +40,10 @@ import static java.lang.System.Logger.Level.WARNING;
 /**
  * GlassFish Embedded in the JVM that asks for it, through GlassFish's
  * embeddable API, as the {@code glassfish-embedded} Arquillian Container runs
- * it: in a test JVM, from its class path, or in Maven, from a class loader
- * over the staged JAR or static shell. It starts on the given ports and
- * instance root, deploys and undeploys while it runs, and runs commands.
+ * it: from the test class path, for that container, or from a class loader
+ * over the staged JAR or static shell, for the pool's test JVMs and Maven.
+ * It starts on the given ports and instance root, deploys and undeploys
+ * while it runs, and runs commands.
  *
  * <p>Closing it stops GlassFish, disposes of it, and shuts its runtime down,
  * so that the JVM can boot it again, as a test JVM that Failsafe reuses
@@ -53,15 +55,21 @@ import static java.lang.System.Logger.Level.WARNING;
  * <p>The JVM keeps one runtime per copy of GlassFish's API, so it hosts one
  * GlassFish at a time.
  *
- * <p>A JVM whose class path doesn't have GlassFish, as Maven's, loads it with
- * {@link #classLoader}.
+ * <p>The pool's test JVMs and Maven load GlassFish with {@link #classLoader},
+ * so it shares nothing with them but the JDK and its embeddable API.
  */
 public final class HostedGlassFish implements AutoCloseable {
 
     private static final Logger LOG = System.getLogger(HostedGlassFish.class.getName());
 
-    /** GlassFish's embeddable API, which this class calls, and so shares with the GlassFish it hosts. */
-    private static final String API_PACKAGE = "org.glassfish.embeddable.";
+    /**
+     * The packages of GlassFish's embeddable API that this class calls, and
+     * so shares with the GlassFish it hosts: the API itself, and the
+     * {@code RuntimeBuilder} that {@code GlassFishRuntime} looks up. Not
+     * their subpackages, such as {@code org.glassfish.embeddable.web}, whose
+     * types extend GlassFish's own, such as the Servlet API's.
+     */
+    private static final Set<String> API_PACKAGES = Set.of("org.glassfish.embeddable", "org.glassfish.embeddable.spi");
 
     /** How long {@link Settings#of} gives GlassFish's listeners to answer after its start. */
     static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(30);
@@ -202,12 +210,14 @@ public final class HostedGlassFish implements AutoCloseable {
 
     /**
      * A class loader over {@code classPath}, as {@link EmbeddedGlassFish#classPath}
-     * gives it, for a JVM whose own class path doesn't have GlassFish, as
-     * Maven's. Its parent is the platform class loader, so GlassFish and its
-     * applications see neither Maven's libraries nor a plugin's, except for
-     * GlassFish's embeddable API, which it takes from this class's own class
-     * loader, so this class calls the API directly. Closing it, after the
-     * GlassFish it loaded has closed, lets go of its JARs, as Windows needs.
+     * gives it, for a JVM whose own classes GlassFish mustn't see, as a test
+     * JVM's or Maven's. Its parent is the platform class loader, so GlassFish
+     * and its applications see neither the tests' libraries nor Maven's or a
+     * plugin's, except for GlassFish's embeddable API, the classes of
+     * {@link #API_PACKAGES}, which it takes from this class's own class loader
+     * when that has them, so this class calls the API directly. Closing it,
+     * after the GlassFish it loaded has closed, lets go of its JARs, as
+     * Windows needs.
      */
     public static URLClassLoader classLoader(List<Path> classPath) throws IOException {
         URL[] urls = new URL[classPath.size()];
@@ -217,7 +227,7 @@ public final class HostedGlassFish implements AutoCloseable {
         return new URLClassLoader("glassfish-embedded", urls, new EmbeddableApi(HostedGlassFish.class.getClassLoader()));
     }
 
-    /** The platform class loader, and GlassFish's embeddable API from {@code api}. */
+    /** The platform class loader, and the classes of {@link #API_PACKAGES} from {@code api}. */
     private static final class EmbeddableApi extends ClassLoader {
 
         private final ClassLoader api;
@@ -229,7 +239,8 @@ public final class HostedGlassFish implements AutoCloseable {
 
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if (name.startsWith(API_PACKAGE)) {
+            int dot = name.lastIndexOf('.');
+            if (dot > 0 && API_PACKAGES.contains(name.substring(0, dot))) {
                 return api.loadClass(name);
             }
             throw new ClassNotFoundException(name);

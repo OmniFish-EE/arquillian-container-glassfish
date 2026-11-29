@@ -11,6 +11,7 @@
 package ee.omnifish.arquillian.container.glassfish.pool;
 
 import java.io.IOException;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -43,11 +44,15 @@ import ee.omnifish.glassfish.admin.embedded.HostedGlassFish;
  * that share the slot share it, through the lease, which shuts it down once
  * the last of them releases the slot.
  *
- * <p>It runs from the test JVM's class path, on a copy of its instance root
- * in the slot's directory. The stage directory records the test JVM as its
- * host, so staging doesn't wipe what it runs from. The slot setup's system
- * properties become the test JVM's, and its commands, then the container's,
- * run after the start. A test JVM hosts one GlassFish at a time.
+ * <p>It runs from a class loader of its own, over the staged GlassFish, as
+ * {@code glassfish-pool:run} runs it in Maven's JVM: it shares nothing with
+ * the tests but the JDK and GlassFish's embeddable API, so their libraries
+ * and classes don't mask GlassFish's, nor the applications'. It runs on a
+ * copy of its instance root in the slot's directory. The stage directory
+ * records the test JVM as its host, so staging doesn't wipe what it runs
+ * from. The slot setup's system properties become the test JVM's, and its
+ * commands, then the container's, run after the start. A test JVM hosts one
+ * GlassFish at a time.
  */
 final class HostedSlot implements AutoCloseable {
 
@@ -62,17 +67,19 @@ final class HostedSlot implements AutoCloseable {
     private final EmbeddedPorts ports;
     private final EmbeddedWorkDir workDir;
     private final EmbeddedProcesses.Host host;
+    private final URLClassLoader loader;
     private final HostedGlassFish glassfish;
 
     /** The archives deployed, by their ids, each with the name GlassFish gave it. */
     private final Map<String, String> deployed = new HashMap<>();
 
     private HostedSlot(int slot, EmbeddedPorts ports, EmbeddedWorkDir workDir, EmbeddedProcesses.Host host,
-            HostedGlassFish glassfish) {
+            URLClassLoader loader, HostedGlassFish glassfish) {
         this.slot = slot;
         this.ports = ports;
         this.workDir = workDir;
         this.host = host;
+        this.loader = loader;
         this.glassfish = glassfish;
     }
 
@@ -105,17 +112,18 @@ final class HostedSlot implements AutoCloseable {
         EmbeddedPorts ports = lease.ports().embeddedPorts(0);
         EmbeddedWorkDir workDir = null;
         EmbeddedProcesses.Host host = null;
+        URLClassLoader loader = null;
         HostedGlassFish glassfish = null;
         boolean started = false;
         try {
             requireFree(ports, embedded, slot);
+            loader = HostedGlassFish.classLoader(embedded.classPath());
             workDir = EmbeddedWorkDir.forHost(lease.slotDir(), embedded, ports, path(configuration.getInstanceRoot()),
                     path(configuration.getConfigurationXml()));
             host = EmbeddedProcesses.host(embedded.stageDir(), lease.slotDir(), false);
             logJvmSettings(poolConfig.setup());
-            glassfish = HostedGlassFish.start(HostedSlot.class.getClassLoader(),
-                    settings(embedded, ports, workDir, poolConfig, configuration));
-            HostedSlot hosted = new HostedSlot(slot, ports, workDir, host, glassfish);
+            glassfish = HostedGlassFish.start(loader, settings(embedded, ports, workDir, poolConfig, configuration));
+            HostedSlot hosted = new HostedSlot(slot, ports, workDir, host, loader, glassfish);
             List<String> commands = new ArrayList<>(poolConfig.setup().childCommands());
             commands.addAll(configuration.getPostBootCommandList());
             commands.addAll(configuration.getPostStartCommandList());
@@ -132,6 +140,9 @@ final class HostedSlot implements AutoCloseable {
             if (!started) {
                 if (glassfish != null) {
                     glassfish.close();
+                }
+                if (loader != null) {
+                    close(loader);
                 }
                 if (host != null) {
                     host.close();
@@ -173,6 +184,15 @@ final class HostedSlot implements AutoCloseable {
                 && JVM_SETTINGS_LOGGED.compareAndSet(false, true)) {
             LOG.info("The pool plugin's <maxHeapSize> and <enableAssertions> don't apply to GlassFish Embedded in "
                     + "the test JVM, which has failsafe's settings. Give failsafe's <argLine> -Xmx or -ea instead.");
+        }
+    }
+
+    /** Let go of GlassFish's JARs, as Windows needs, once the GlassFish it loaded has closed. */
+    private static void close(URLClassLoader loader) {
+        try {
+            loader.close();
+        } catch (IOException e) {
+            LOG.log(Level.FINE, "Could not close GlassFish Embedded's class loader", e);
         }
     }
 
@@ -231,14 +251,15 @@ final class HostedSlot implements AutoCloseable {
     }
 
     /**
-     * Shut GlassFish down, remove the test JVM's record and the working
-     * directory, and let this test JVM host another.
+     * Shut GlassFish down, close its class loader, remove the test JVM's
+     * record and the working directory, and let this test JVM host another.
      */
     @Override
     public void close() {
         try {
             glassfish.close();
         } finally {
+            close(loader);
             host.close();
             workDir.close();
             synchronized (HostedSlot.class) {

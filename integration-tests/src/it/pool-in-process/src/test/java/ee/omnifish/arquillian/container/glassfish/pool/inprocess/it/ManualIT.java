@@ -8,15 +8,23 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -36,12 +44,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 
+import ee.omnifish.arquillian.container.glassfish.pool.EmbeddedPool;
+import ee.omnifish.glassfish.admin.embedded.EmbeddedGlassFish;
+
 /**
  * Containers the test starts and stops itself, with arquillian-manual.xml,
  * one at a time, in one test JVM: GlassFish boots again after it stopped, as
  * in a failsafe JVM that runs another suite, it runs on a domain.xml or an
- * instance root of the user's own with the leased slot's ports, and the test
- * JVM hosts one GlassFish at a time.
+ * instance root of the user's own with the leased slot's ports, the test
+ * JVM hosts one GlassFish at a time, and a start whose listener doesn't open
+ * fails, and leaves the slot to the next.
  */
 @ExtendWith(ArquillianExtension.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -49,6 +61,15 @@ import org.junit.jupiter.api.extension.ExtendWith;
 public class ManualIT {
 
     private static final Path USER_CONFIG = Paths.get(System.getProperty("pool.it.userConfig"));
+
+    /** With the overlay, GlassFish runs from the static shell, which serves HTTPS too. */
+    private static final boolean SHELL = Boolean.getBoolean("pool.it.overlay");
+
+    /** An address no machine has (RFC 5737), where binding fails, as on a port that's taken. */
+    private static final String UNBINDABLE = "192.0.2.1";
+
+    /** The HTTP port of the slot whose start failed. */
+    private static int failedSlotsHttpPort;
 
     @ArquillianResource
     private ContainerController controller;
@@ -75,21 +96,50 @@ public class ManualIT {
     }
 
     /**
-     * Embedded's own domain.xml, from the test JVM's GlassFish, in an instance
-     * root, and as a user's domain.xml, whose listeners are named as a
-     * distribution's domain1 names them.
+     * Embedded's own domain.xml, from the GlassFish the pool staged, in an
+     * instance root, as a user's domain.xml, whose listeners are named as a
+     * distribution's domain1 names them, and with a listener GlassFish can't
+     * bind: HTTP for the JAR, HTTPS for the static shell, where HTTP works.
      */
     @BeforeAll
     static void writeUserConfig() throws IOException {
         Path instanceConfig = Files.createDirectories(USER_CONFIG.resolve("instance/config"));
-        try (InputStream in = ManualIT.class.getClassLoader().getResourceAsStream("org/glassfish/embed/domain.xml")) {
-            String domainXml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            Files.writeString(instanceConfig.resolve("domain.xml"), domainXml);
-            Files.writeString(USER_CONFIG.resolve("domain.xml"), domainXml
-                    .replace("https-listener", "http-listener-2")
-                    .replaceAll("http-listener(?![-\\w])", "http-listener-1"));
-        }
+        String domainXml = embeddedDomainXml();
+        Files.writeString(instanceConfig.resolve("domain.xml"), domainXml);
+        Files.writeString(USER_CONFIG.resolve("domain.xml"), domainXml
+                .replace("https-listener", "http-listener-2")
+                .replaceAll("http-listener(?![-\\w])", "http-listener-1"));
         Files.writeString(USER_CONFIG.resolve("instance/marker.txt"), "the user's");
+        Files.writeString(USER_CONFIG.resolve("unbindable-domain.xml"),
+                unbindable(domainXml, SHELL ? "https-listener" : "http-listener"));
+    }
+
+    /** Embedded's own domain.xml, which the test class path doesn't have: GlassFish runs from the stage. */
+    private static String embeddedDomainXml() throws IOException {
+        EmbeddedGlassFish glassfish = EmbeddedPool.read(Paths.get(System.getProperty("gf.pool.dir"))).orElseThrow();
+        List<Path> classPath = glassfish.classPath();
+        URL[] urls = new URL[classPath.size()];
+        for (int i = 0; i < urls.length; i++) {
+            urls[i] = classPath.get(i).toUri().toURL();
+        }
+        try (URLClassLoader loader = new URLClassLoader(urls, null);
+                InputStream in = loader.getResourceAsStream("org/glassfish/embed/domain.xml")) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** {@code domainXml} with the network listener {@code name} on {@link #UNBINDABLE}. */
+    private static String unbindable(String domainXml, String name) {
+        Matcher listener = Pattern.compile("<network-listener\\b[^>]*\\bname=\"" + name + "\"[^>]*>")
+                .matcher(domainXml);
+        StringBuilder unbindable = new StringBuilder();
+        while (listener.find()) {
+            String tag = listener.group().replaceAll("\\s+address=\"[^\"]*\"", "")
+                    .replaceFirst("<network-listener", "<network-listener address=\"" + UNBINDABLE + "\"");
+            listener.appendReplacement(unbindable, Matcher.quoteReplacement(tag));
+        }
+        listener.appendTail(unbindable);
+        return unbindable.toString();
     }
 
     @Test
@@ -176,6 +226,53 @@ public class ManualIT {
             assertThat(messages(e), containsString("hosts one at a time"));
         } finally {
             controller.stop("restartable");
+        }
+    }
+
+    /**
+     * GlassFish says it started also when a listener didn't open; the start
+     * fails instead, names the port, and releases the slot, whose HTTP port
+     * is free again.
+     */
+    @Test
+    @Order(10)
+    public void aStartWhoseListenerDoesntOpenFails() {
+        Exception e = assertThrows(Exception.class, () -> controller.start("listener-unbindable"));
+
+        String messages = messages(e);
+        Matcher port = Pattern.compile("nothing accepts connections on its (HTTPS?) port (\\d+)").matcher(messages);
+        assertTrue(port.find(), messages);
+        assertThat(port.group(1), equalTo(SHELL ? "HTTPS" : "HTTP"));
+        // In the pool's layout, a slot's HTTPS port comes right after its HTTP port.
+        failedSlotsHttpPort = Integer.parseInt(port.group(2)) - (SHELL ? 1 : 0);
+        assertFalse(answers(failedSlotsHttpPort), "port " + failedSlotsHttpPort + " still answers");
+    }
+
+    @Test
+    @Order(11)
+    public void startAfterAFailedStart() {
+        controller.start("restartable");
+        deployer.deploy("restarted");
+    }
+
+    /** On the slot the failed start released. */
+    @Test
+    @Order(12)
+    public void servesOnTheSlotTheFailedStartReleased(@ArquillianResource @OperateOnDeployment("restarted") URL url)
+            throws Exception {
+        assertThat(get(url, "marker"), equalTo("restarted"));
+        assertThat(url.getPort(), equalTo(failedSlotsHttpPort));
+
+        deployer.undeploy("restarted");
+        controller.stop("restartable");
+    }
+
+    private static boolean answers(int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("localhost", port), 1000);
+            return true;
+        } catch (IOException e) {
+            return false;
         }
     }
 

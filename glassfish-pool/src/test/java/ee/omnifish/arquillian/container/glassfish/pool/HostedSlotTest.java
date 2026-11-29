@@ -14,6 +14,7 @@ import static ee.omnifish.arquillian.container.glassfish.pool.FakeGlassFish.free
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -83,6 +84,27 @@ class HostedSlotTest {
             IOException again = assertThrows(IOException.class, this::start);
             assertThat(again.getMessage(), containsString("Something already answers on port " + http));
         }
+    }
+
+    /**
+     * A linkage error while GlassFish boots, as a class path that mixes
+     * versions gives, comes out as it is, and leaves nothing behind either.
+     */
+    @Test
+    void aStartThatThrowsAnErrorLeavesNothingBehind() throws Exception {
+        embedded = EmbeddedGlassFish.jar(stage, FakeEmbedded.failingJar(tmp.resolve("failing")), null, null);
+
+        NoClassDefFoundError failed = assertThrows(NoClassDefFoundError.class, this::start);
+
+        assertThat(failed.getMessage(), equalTo(FakeEmbedded.MISSING_CLASS));
+        assertThat(EmbeddedProcesses.hosts(stage, slotDir), empty());
+        try (Stream<Path> entries = Files.list(slotDir)) {
+            assertThat(entries.filter(entry -> entry.getFileName().toString().startsWith("run-"))
+                    .collect(Collectors.toList()), empty());
+        }
+
+        // Not refused as "hosts one already".
+        assertThrows(NoClassDefFoundError.class, this::start);
     }
 
     private HostedSlot start() throws IOException {

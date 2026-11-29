@@ -43,10 +43,8 @@ import ee.omnifish.glassfish.admin.embedded.EmbeddedGlassFish;
  *
  * <p>It also says how GlassFish starts, as {@code <embeddedMode>} names it:
  * from the command line, a child per deployment, or in-process, in the test
- * JVM. For the latter, the stage directory gets {@code embedded-classpath.jar}
- * ({@link EmbeddedGlassFish#classPathJar}), a JAR with only a manifest that
- * names GlassFish's class path, which the pool plugin's extension adds to
- * Failsafe's class path.
+ * JVM, which loads GlassFish from the stage directory with a class loader
+ * of its own.
  */
 public final class EmbeddedPool {
 
@@ -90,7 +88,6 @@ public final class EmbeddedPool {
             description.setProperty(HOME, absolute(glassfish.home()));
         }
         PoolLocks.withGrowLock(poolDir, () -> {
-            glassfish.writeClassPathJar();
             Path trustStore = poolDir.resolve(TRUST_STORE);
             if (glassfish.trustStore() != null) {
                 TrustStores.copyCertificates(glassfish.trustStore(), glassfish.trustStorePassword().toCharArray(),
