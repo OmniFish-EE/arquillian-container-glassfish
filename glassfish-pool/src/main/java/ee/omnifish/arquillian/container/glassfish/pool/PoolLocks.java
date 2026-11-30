@@ -43,8 +43,10 @@ import static java.nio.file.StandardOpenOption.WRITE;
  * <p>The JDK enters a lock in its table for the whole JVM before it asks the
  * OS for it, and removes it once the OS refused. So another class loader's
  * copy of this class, trying the same file at that moment, would get an
- * overlap for a lock nobody in this JVM holds. Every copy's attempt on a
- * slot lock therefore takes turns with the others'.
+ * overlap for a lock nobody in this JVM holds. And closing a channel that
+ * found the file locked by another process, right after another copy took
+ * the lock, would release that lock. Every copy's attempt on a slot lock,
+ * with the closing of its channel, therefore takes turns with the others'.
  *
  * <p>{@code grow.lock} is only held for short sections. Threads of this JVM
  * take turns before taking it, also those of another class loader's copy of
@@ -116,9 +118,10 @@ final class PoolLocks {
      * held until both have been closed, in either order. When this JVM holds
      * it outside the registry, as another class loader's copy of this class
      * does, this waits up to {@code wait} for that lock to go, trying again
-     * now and then, and holds it once it can. After {@code wait}, or when the
-     * file's directory is gone, the result holds nothing, and closing it
-     * releases nothing.
+     * now and then, and holds it once it can. When this JVM still holds it
+     * after {@code wait}, or the wait is interrupted, the result doesn't
+     * {@linkplain Held#holdsLock hold the lock}, and closing it releases
+     * nothing. Returns {@code null} too when the file's directory is gone.
      */
     static Held tryLockUnlessHeldElsewhere(Path lockFile, Duration wait) throws IOException {
         Path key = key(lockFile);
@@ -136,7 +139,7 @@ final class PoolLocks {
                         return new Held(key);
                     }
                 } catch (NoSuchFileException e) {
-                    return Held.nothing();
+                    return null;
                 }
                 if (!CHANNELS.containsKey(key)) {
                     // Another JVM's lock, whose channel lock() let go.
@@ -185,33 +188,34 @@ final class PoolLocks {
         }
 
         FileChannel channel = (kept != null) ? kept.channel : open(key, create);
-        FileLock lock;
-        try {
-            synchronized (turnsOf(key)) {
+        synchronized (turnsOf(key)) {
+            FileLock lock;
+            try {
                 lock = channel.tryLock();
+            } catch (OverlappingFileLockException e) {
+                // Held in this JVM through a channel opened elsewhere. Closing ours
+                // would release that lock as well, so keep it for the next attempt.
+                CHANNELS.put(key, new Channel(channel, null));
+                return false;
+            } catch (IOException | RuntimeException e) {
+                // No lock in this JVM is involved (that would have been an
+                // OverlappingFileLockException), so the channel can go.
+                CHANNELS.remove(key);
+                closeQuietly(channel);
+                throw e;
             }
-        } catch (OverlappingFileLockException e) {
-            // Held in this JVM through a channel opened elsewhere. Closing ours
-            // would release that lock as well, so keep it for the next attempt.
-            CHANNELS.put(key, new Channel(channel, null));
-            return false;
-        } catch (IOException | RuntimeException e) {
-            // No lock in this JVM is involved (that would have been an
-            // OverlappingFileLockException), so the channel can go.
-            CHANNELS.remove(key);
-            closeQuietly(channel);
-            throw e;
-        }
 
-        if (lock == null) {
-            // Another JVM holds it. None of this JVM's channels does, or tryLock
-            // would have thrown OverlappingFileLockException, so closing is safe.
-            CHANNELS.remove(key);
-            closeQuietly(channel);
-            return false;
+            if (lock == null) {
+                // Another JVM holds it. None of this JVM's channels does, or tryLock
+                // would have thrown OverlappingFileLockException, and none can take
+                // it before this one is closed, so closing is safe.
+                CHANNELS.remove(key);
+                closeQuietly(channel);
+                return false;
+            }
+            CHANNELS.put(key, new Channel(channel, lock));
+            return true;
         }
-        CHANNELS.put(key, new Channel(channel, lock));
-        return true;
     }
 
     /** Release the registry's lock on {@code key}. Caller holds {@link #LOCK}. */
@@ -219,7 +223,9 @@ final class PoolLocks {
         Channel held = CHANNELS.remove(key);
         if (held != null) {
             // Closing releases the lock, the only one this JVM holds on the file.
-            closeQuietly(held.channel);
+            synchronized (turnsOf(key)) {
+                closeQuietly(held.channel);
+            }
         }
     }
 
@@ -268,6 +274,13 @@ final class PoolLocks {
             Held nothing = new Held(null);
             nothing.released = true;
             return nothing;
+        }
+
+        /** Whether this holds the lock, or a share of it, until it's closed. */
+        boolean holdsLock() {
+            synchronized (LOCK) {
+                return !released;
+            }
         }
 
         @Override

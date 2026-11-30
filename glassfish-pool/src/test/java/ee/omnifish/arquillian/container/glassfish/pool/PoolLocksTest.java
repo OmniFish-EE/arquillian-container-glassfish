@@ -168,6 +168,7 @@ class PoolLocksTest {
             AutoCloseable copysLock = (AutoCloseable) declared(copy, "tryLock", Path.class).invoke(null, file);
             try (PoolLocks.Held first = PoolLocks.tryLockUnlessHeldElsewhere(file, ZERO)) {
                 assertThat(first, notNullValue());
+                assertThat(first.holdsLock(), equalTo(false));
             }
             copysLock.close();
 
@@ -196,7 +197,7 @@ class PoolLocksTest {
             });
 
             try (PoolLocks.Held held = PoolLocks.tryLockUnlessHeldElsewhere(file, Duration.ofSeconds(10))) {
-                assertThat(held, notNullValue());
+                assertThat(held.holdsLock(), equalTo(true));
                 assertThat(ForeignJvm.canLock(file), equalTo(false));
             }
             assertThat(ForeignJvm.canLock(file), equalTo(true));
@@ -206,12 +207,12 @@ class PoolLocksTest {
     }
 
     /** A copy of {@link PoolLocks} in a class loader of its own, as a Maven plugin's and its extension's are. */
-    private static URLClassLoader copyOfPoolLocks() {
+    static URLClassLoader copyOfPoolLocks() {
         URL classes = PoolLocks.class.getProtectionDomain().getCodeSource().getLocation();
         return new URLClassLoader(new URL[] {classes}, ClassLoader.getPlatformClassLoader());
     }
 
-    private static Method declared(ClassLoader copy, String name, Class<?>... parameters) throws Exception {
+    static Method declared(ClassLoader copy, String name, Class<?>... parameters) throws Exception {
         Method method = copy.loadClass(PoolLocks.class.getName()).getDeclaredMethod(name, parameters);
         method.setAccessible(true);
         return method;

@@ -15,9 +15,11 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -208,6 +210,30 @@ class PoolBootstrapTest {
 
         try (ForeignJvm.Holder run = ForeignJvm.hold(PoolPaths.runLockFile(config.poolDir(), 2))) {
             PoolBootstrap.downAfterBuild(config);
+        }
+
+        assertThat(FakeGlassFish.calls(slotInstall(config, 1)),
+                contains("--terse start-domain domain1", "--terse stop-domain domain1"));
+        assertThat(FakeGlassFish.calls(slotInstall(config, 2)), contains("--terse start-domain domain1"));
+    }
+
+    /**
+     * A run of this JVM from another class loader's copy of the pool, as a
+     * command-line run beside the build extension, that doesn't hand its slot
+     * back in time keeps it running: the stop can't hold the slot's run lock,
+     * so a run in another JVM could take the slot while it stops it.
+     */
+    @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "the fake asadmin is a shell script")
+    void theStopAfterTheBuildLeavesASlotAnotherCopyOfThisJvmKeeps(@TempDir Path tmp) throws Exception {
+        PoolConfig config = fakePool(tmp, "exit 0\n", SlotSetup.NONE, 2);
+        PoolBootstrap.up(config);
+        fakes.add(FakeGlassFish.answerOn(config.adminPort(2)));
+
+        try (URLClassLoader copy = PoolLocksTest.copyOfPoolLocks();
+             AutoCloseable run = (AutoCloseable) PoolLocksTest.declared(copy, "tryLock", Path.class)
+                     .invoke(null, PoolPaths.runLockFile(config.poolDir(), 2))) {
+            PoolBootstrap.downAfterBuild(config, Duration.ofMillis(300));
         }
 
         assertThat(FakeGlassFish.calls(slotInstall(config, 1)),
