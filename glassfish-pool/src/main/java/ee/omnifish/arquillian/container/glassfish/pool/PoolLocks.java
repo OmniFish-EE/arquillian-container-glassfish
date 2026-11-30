@@ -39,6 +39,12 @@ import static java.nio.file.StandardOpenOption.WRITE;
  * a lock taken in this JVM outside the registry, the channel is kept, and the
  * next call for that file retries on it.
  *
+ * <p>The JDK enters a lock in its table for the whole JVM before it asks the
+ * OS for it, and removes it once the OS refused. So another class loader's
+ * copy of this class, trying the same file at that moment, would get an
+ * overlap for a lock nobody in this JVM holds. Every copy's attempt on a
+ * slot lock therefore takes turns with the others'.
+ *
  * <p>{@code grow.lock} is only held for short sections. Threads of this JVM
  * take turns before taking it, also those of another class loader's copy of
  * this class, as a Maven plugin and its build extension each have, so at most
@@ -161,7 +167,9 @@ final class PoolLocks {
         FileChannel channel = (kept != null) ? kept.channel : open(key, create);
         FileLock lock;
         try {
-            lock = channel.tryLock();
+            synchronized (turnsOf(key)) {
+                lock = channel.tryLock();
+            }
         } catch (OverlappingFileLockException e) {
             // Held in this JVM through a channel opened elsewhere. Closing ours
             // would release that lock as well, so keep it for the next attempt.

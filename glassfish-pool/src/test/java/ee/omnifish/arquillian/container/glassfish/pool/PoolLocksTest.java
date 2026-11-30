@@ -8,11 +8,19 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -115,5 +123,52 @@ class PoolLocksTest {
         }
         assertThat(PoolLocks.isBusy(file), equalTo(false));
         assertThat(ForeignJvm.canLock(file), equalTo(true));
+    }
+
+    /**
+     * Regression: a Maven plugin and its build extension each have a copy of
+     * this class, and on Ctrl+C, each copy's stop after the build probed a
+     * slot's run lock, which a run in another JVM held, at the same moment.
+     * The JDK enters a lock in its table for the whole JVM before it asks the
+     * OS for it, so the one copy's attempt looked to the other like a lock
+     * this JVM holds, and the stop stopped that run's slot.
+     */
+    @Test
+    void anotherCopysAttemptIsNoLockOfThisJvm(@TempDir Path tmp) throws Exception {
+        Path file = tmp.resolve("lock");
+        URL classes = PoolLocks.class.getProtectionDomain().getCodeSource().getLocation();
+        ExecutorService probes = Executors.newFixedThreadPool(2);
+        try (URLClassLoader copy = new URLClassLoader(new URL[] {classes}, ClassLoader.getPlatformClassLoader());
+             AutoCloseable foreign = ForeignJvm.hold(file)) {
+            Method copysProbe = copy.loadClass(PoolLocks.class.getName())
+                    .getDeclaredMethod("tryLockUnlessHeldElsewhere", Path.class);
+            copysProbe.setAccessible(true);
+
+            CountDownLatch start = new CountDownLatch(1);
+            Future<Integer> ours = probes.submit(locked(start, () -> PoolLocks.tryLockUnlessHeldElsewhere(file)));
+            Future<Integer> theirs = probes.submit(locked(start, () -> copysProbe.invoke(null, file)));
+            start.countDown();
+
+            assertThat(ours.get(), equalTo(0));
+            assertThat(theirs.get(), equalTo(0));
+        } finally {
+            probes.shutdownNow();
+        }
+    }
+
+    /** How many of a few thousand probes, from {@code start} on, said the lock was this JVM's to take. */
+    private static Callable<Integer> locked(CountDownLatch start, Callable<Object> probe) {
+        return () -> {
+            start.await();
+            int locked = 0;
+            for (int i = 0; i < 5_000; i++) {
+                Object held = probe.call();
+                if (held != null) {
+                    locked++;
+                    ((AutoCloseable) held).close();
+                }
+            }
+            return locked;
+        };
     }
 }

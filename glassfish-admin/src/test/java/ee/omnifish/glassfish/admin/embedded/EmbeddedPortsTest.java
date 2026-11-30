@@ -15,7 +15,9 @@ import static org.hamcrest.Matchers.is;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,35 @@ class EmbeddedPortsTest {
         }
 
         assertThat(EmbeddedPorts.answers(port), is(false));
+    }
+
+    /**
+     * A probe whose own socket got the port it probes connects to itself, as
+     * on Windows, which hands out ephemeral ports in turn. That's no listener.
+     */
+    @Test
+    void aSocketConnectedToItselfIsNoListener() throws IOException {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        int port;
+        try (ServerSocket listener = new ServerSocket(0, 50, loopback)) {
+            port = listener.getLocalPort();
+        }
+
+        try (Socket socket = new Socket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(loopback, port));
+            try {
+                socket.connect(new InetSocketAddress(loopback, port), 1000);
+            } catch (IOException e) {
+                Assumptions.abort("This OS doesn't let a socket connect to itself: " + e.getMessage());
+            }
+
+            assertThat(EmbeddedPorts.connectedToItself(socket), is(true));
+        }
+        try (ServerSocket listener = new ServerSocket(0, 50, loopback);
+             Socket socket = new Socket(loopback, listener.getLocalPort())) {
+            assertThat(EmbeddedPorts.connectedToItself(socket), is(false));
+        }
     }
 
     private static boolean isLocalhost(InetAddress address) throws IOException {

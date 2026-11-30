@@ -103,7 +103,9 @@ public final class EmbeddedPorts {
     /**
      * Whether something accepts a TCP connection on {@code port} at any of
      * {@code localhost}'s addresses, as a listener bound to {@code ::1} only
-     * does, which the tests' URLs, on {@code localhost}, reach too.
+     * does, which the tests' URLs, on {@code localhost}, reach too. The probe
+     * itself doesn't count: on a free port in the ephemeral range, its own
+     * socket can get that port, and connect to itself.
      */
     public static boolean answers(int port) {
         InetAddress[] addresses;
@@ -115,12 +117,23 @@ public final class EmbeddedPorts {
         for (InetAddress address : addresses) {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(address, port), 1000);
-                return true;
+                if (!connectedToItself(socket)) {
+                    return true;
+                }
             } catch (IOException e) {
                 // Not at this address.
             }
         }
         return false;
+    }
+
+    /**
+     * Whether {@code socket} connected to itself, as Linux and Windows let a
+     * socket do whose local port the OS picked equal to the one it connects
+     * to: there's no listener then. Package-private for unit tests.
+     */
+    static boolean connectedToItself(Socket socket) {
+        return socket.getLocalSocketAddress().equals(socket.getRemoteSocketAddress());
     }
 
     /** The ports a child opens when it starts: HTTP, and unless it runs the {@code jar}, HTTPS. */
