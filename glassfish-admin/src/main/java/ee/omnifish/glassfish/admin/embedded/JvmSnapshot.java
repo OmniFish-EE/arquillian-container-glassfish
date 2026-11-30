@@ -26,9 +26,9 @@ import javax.net.ssl.SSLSocketFactory;
  * What GlassFish Embedded changes in the JVM that hosts it, and leaves
  * changed after its shutdown: the system properties, of which it sets some
  * thirty, {@code javax.net.ssl.trustStore} among them, the default TLS
- * context and socket factory, which it replaces with its own, and the
- * security providers, to which it adds one of its own classes, which its
- * class loader can no longer load from once it's closed. Taken before
+ * context and socket factory, which it replaces with its own, and a
+ * security provider of its own classes, which its class loader can no longer
+ * load from once it's closed. Taken before
  * GlassFish boots, and restored after its shutdown, so the host finds the
  * JVM as it was: Maven, which may make HTTPS requests of its own after a
  * run, or a test JVM, which may boot GlassFish again.
@@ -66,10 +66,14 @@ final class JvmSnapshot {
     }
 
     /**
-     * Put the system properties, the TLS defaults and the security providers
-     * back as they were when this was taken.
+     * Put the system properties and the TLS defaults back as they were when
+     * this was taken, and remove the security providers GlassFish added: those
+     * {@code glassfish}, the class loader it ran from, or one below it,
+     * defined, so a provider the host added meanwhile stays. A GlassFish that
+     * shares its class loader with the host can't be told apart from it, so
+     * then none is removed.
      */
-    void restore() {
+    void restore(ClassLoader glassfish) {
         Properties current = System.getProperties();
         for (Object key : new ArrayList<>(current.keySet())) {
             if (!properties.containsKey(key)) {
@@ -86,11 +90,26 @@ final class JvmSnapshot {
         }
         HttpsURLConnection.setDefaultSSLSocketFactory(socketFactory);
         HttpsURLConnection.setDefaultHostnameVerifier(hostnameVerifier);
+        if (isWithin(JvmSnapshot.class.getClassLoader(), glassfish)) {
+            return;
+        }
+
         for (Provider provider : Security.getProviders()) {
             // By identity: a provider is a Properties, so equals compares contents.
-            if (providers.stream().noneMatch(taken -> taken == provider)) {
+            if (providers.stream().noneMatch(taken -> taken == provider)
+                    && isWithin(provider.getClass().getClassLoader(), glassfish)) {
                 Security.removeProvider(provider.getName());
             }
         }
+    }
+
+    /** Whether {@code loader} is {@code ancestor} or a class loader below it. */
+    private static boolean isWithin(ClassLoader loader, ClassLoader ancestor) {
+        for (ClassLoader current = loader; current != null; current = current.getParent()) {
+            if (current == ancestor) {
+                return true;
+            }
+        }
+        return false;
     }
 }

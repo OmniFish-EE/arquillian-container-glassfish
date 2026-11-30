@@ -115,6 +115,7 @@ final class HostedSlot implements AutoCloseable {
         URLClassLoader loader = null;
         HostedGlassFish glassfish = null;
         boolean started = false;
+        Throwable failure = null;
         try {
             requireFree(ports, embedded, slot);
             loader = HostedGlassFish.classLoader(embedded.classPath());
@@ -135,24 +136,43 @@ final class HostedSlot implements AutoCloseable {
             started = true;
             return hosted;
         } catch (PostBootCommands.CommandFailedException e) {
-            throw new IOException(e.getMessage(), e);
+            IOException failed = new IOException(e.getMessage(), e);
+            failure = failed;
+            throw failed;
+        } catch (IOException | RuntimeException | Error e) {
+            failure = e;
+            throw e;
         } finally {
             if (!started) {
-                if (glassfish != null) {
-                    glassfish.close();
-                }
-                if (loader != null) {
-                    close(loader);
-                }
-                if (host != null) {
-                    host.close();
-                }
-                if (workDir != null) {
-                    workDir.close();
-                }
+                // Each step whatever the one before throws, and what it throws goes with the start's failure.
+                HostedGlassFish booted = glassfish;
+                URLClassLoader opened = loader;
+                EmbeddedProcesses.Host recorded = host;
+                EmbeddedWorkDir made = workDir;
+                undo(failure, booted == null ? null : booted::close);
+                undo(failure, opened == null ? null : () -> close(opened));
+                undo(failure, recorded == null ? null : recorded::close);
+                undo(failure, made == null ? null : made::close);
                 synchronized (HostedSlot.class) {
                     hostedSlot = 0;
                 }
+            }
+        }
+    }
+
+    /** Run {@code step}, if any, adding what it throws to {@code failure}. */
+    private static void undo(Throwable failure, Runnable step) {
+        if (step == null) {
+            return;
+        }
+
+        try {
+            step.run();
+        } catch (Throwable e) {
+            if (failure != null && failure != e) {
+                failure.addSuppressed(e);
+            } else {
+                LOG.log(Level.FINE, "Could not undo part of a start of GlassFish Embedded", e);
             }
         }
     }
@@ -163,7 +183,7 @@ final class HostedSlot implements AutoCloseable {
      */
     private static void requireFree(EmbeddedPorts ports, EmbeddedGlassFish embedded, int slot) throws IOException {
         for (int port : ports.listening(embedded.isJar())) {
-            if (PoolProvisioner.isPortHealthy(port)) {
+            if (EmbeddedPorts.answers(port)) {
                 throw new IOException("Something already answers on port " + port + " of pool slot " + slot
                         + ", where GlassFish Embedded would start");
             }

@@ -11,6 +11,7 @@
 package ee.omnifish.arquillian.container.glassfish.pool.mojo;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,7 +36,6 @@ import ee.omnifish.glassfish.admin.embedded.HostedGlassFish;
 import ee.omnifish.glassfish.admin.embedded.ModuleOptions;
 import ee.omnifish.glassfish.maven.RunDeployer;
 import ee.omnifish.glassfish.maven.RunEnding;
-import ee.omnifish.glassfish.maven.staging.GlassFishDomain;
 
 /**
  * GlassFish Embedded in Maven's own JVM, for {@code glassfish-pool:run} with
@@ -83,7 +83,7 @@ final class HostedRun implements AutoCloseable {
             Log log, Runnable handBack) throws MojoExecutionException {
         EmbeddedPorts ports = lease.ports().embeddedPorts(0);
         for (int port : ports.listening(glassfish.isJar())) {
-            if (GlassFishDomain.isAnswering(port)) {
+            if (EmbeddedPorts.answers(port)) {
                 throw new MojoExecutionException("Something already answers on port " + port + " of slot "
                         + lease.slotIndex() + ", where GlassFish Embedded would start");
             }
@@ -93,6 +93,8 @@ final class HostedRun implements AutoCloseable {
         EmbeddedWorkDir workDir = null;
         EmbeddedProcesses.Host host = null;
         HostedGlassFish hosted = null;
+        boolean ready = false;
+        Throwable failure = null;
         try {
             loader = HostedGlassFish.classLoader(glassfish.classPath());
             requireModuleOptions(glassfish, loader);
@@ -122,28 +124,53 @@ final class HostedRun implements AutoCloseable {
                 dir.close();
                 handBack.run();
             });
-            return new HostedRun(ports, workDir, hosted, ending);
-        } catch (IOException | CommandFailedException | MojoExecutionException e) {
-            if (hosted != null) {
-                hosted.close();
+            HostedRun run = new HostedRun(ports, workDir, hosted, ending);
+            ready = true;
+            return run;
+        } catch (MojoExecutionException | Error e) {
+            failure = e;
+            throw e;
+        } catch (IOException | CommandFailedException e) {
+            MojoExecutionException didntStart = new MojoExecutionException("GlassFish Embedded didn't start in "
+                    + "Maven's JVM: " + e.getMessage(), e);
+            failure = didntStart;
+            throw didntStart;
+        } catch (RuntimeException e) {
+            failure = e;
+            throw e;
+        } finally {
+            if (!ready) {
+                // Each step whatever the one before throws, and what it throws goes with the start's failure.
+                HostedGlassFish booted = hosted;
+                URLClassLoader opened = loader;
+                EmbeddedProcesses.Host recorded = host;
+                EmbeddedWorkDir made = workDir;
+                undo(failure, booted == null ? null : booted::close);
+                undo(failure, recorded == null ? null : recorded::close);
+                undo(failure, made == null ? null : made::close);
+                undo(failure, opened == null ? null : () -> {
+                    try {
+                        opened.close();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                });
             }
-            if (host != null) {
-                host.close();
+        }
+    }
+
+    /** Run {@code step}, if any, adding what it throws to {@code failure}. */
+    private static void undo(Throwable failure, Runnable step) {
+        if (step == null) {
+            return;
+        }
+
+        try {
+            step.run();
+        } catch (Throwable e) {
+            if (failure != null && failure != e) {
+                failure.addSuppressed(e);
             }
-            if (workDir != null) {
-                workDir.close();
-            }
-            if (loader != null) {
-                try {
-                    loader.close();
-                } catch (IOException closing) {
-                    e.addSuppressed(closing);
-                }
-            }
-            if (e instanceof MojoExecutionException) {
-                throw (MojoExecutionException) e;
-            }
-            throw new MojoExecutionException("GlassFish Embedded didn't start in Maven's JVM: " + e.getMessage(), e);
         }
     }
 

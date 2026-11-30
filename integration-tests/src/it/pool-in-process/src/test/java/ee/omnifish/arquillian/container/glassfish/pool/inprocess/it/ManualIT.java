@@ -230,9 +230,10 @@ public class ManualIT {
     }
 
     /**
-     * GlassFish says it started also when a listener didn't open; the start
-     * fails instead, names the port, and releases the slot, whose HTTP port
-     * is free again.
+     * The start fails, and releases the slot, whose HTTP port is free again:
+     * where GlassFish says it started although a listener didn't open, as
+     * GlassFish 7.1, 8.0 and 9.0's milestones do, because the container finds
+     * the port closed; where GlassFish fails its start itself, with that.
      */
     @Test
     @Order(10)
@@ -240,11 +241,18 @@ public class ManualIT {
         Exception e = assertThrows(Exception.class, () -> controller.start("listener-unbindable"));
 
         String messages = messages(e);
-        Matcher port = Pattern.compile("nothing accepts connections on its (HTTPS?) port (\\d+)").matcher(messages);
-        assertTrue(port.find(), messages);
-        assertThat(port.group(1), equalTo(SHELL ? "HTTPS" : "HTTP"));
+        Matcher closed = Pattern.compile("nothing accepts connections on its (HTTPS?) port (\\d+)").matcher(messages);
+        Matcher unbound = Pattern.compile(Pattern.quote(UNBINDABLE) + ":(\\d+)").matcher(messages);
+        int port;
+        if (closed.find()) {
+            assertThat(closed.group(1), equalTo(SHELL ? "HTTPS" : "HTTP"));
+            port = Integer.parseInt(closed.group(2));
+        } else {
+            assertTrue(unbound.find(), messages);
+            port = Integer.parseInt(unbound.group(1));
+        }
         // In the pool's layout, a slot's HTTPS port comes right after its HTTP port.
-        failedSlotsHttpPort = Integer.parseInt(port.group(2)) - (SHELL ? 1 : 0);
+        failedSlotsHttpPort = port - (SHELL ? 1 : 0);
         assertFalse(answers(failedSlotsHttpPort), "port " + failedSlotsHttpPort + " still answers");
     }
 

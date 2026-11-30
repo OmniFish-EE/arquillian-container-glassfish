@@ -51,8 +51,8 @@ class HostedGlassFishStartTest {
     Path tmp;
 
     /**
-     * GlassFish logs the listener's failure and says it started; the start
-     * fails instead, and puts the JVM back. The next one serves.
+     * The start fails, and puts the JVM back, also where GlassFish logs the
+     * listener's failure and says it started. The next one serves.
      */
     @Test
     void aStartWhoseListenerDoesntOpenFailsAndTheNextOneServes() throws Exception {
@@ -64,7 +64,9 @@ class HostedGlassFishStartTest {
 
         IOException e = assertThrows(IOException.class, () -> HostedGlassFish.start(loader(), unbindable));
 
-        assertTrue(e.getMessage().contains("HTTP port " + HTTP_PORT), e.getMessage());
+        // Where GlassFish says it started, the closed port; where it fails its start itself, that.
+        assertTrue(e.getMessage().contains("HTTP port " + HTTP_PORT)
+                || e.getMessage().startsWith("GlassFish Embedded didn't start"), e.getMessage());
         assertNull(System.getProperty("hosted.start.test"));
 
         HostedGlassFish.Settings settings = new HostedGlassFish.Settings()

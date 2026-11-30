@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 
+import java.io.InputStream;
 import java.security.Provider;
 import java.security.Security;
 
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.Test;
 /** What GlassFish leaves changed in the JVM that hosted it, put back. */
 class JvmSnapshotTest {
 
+    private static final ClassLoader HOST = JvmSnapshotTest.class.getClassLoader();
+
     @Test
     void theSystemPropertiesAreRestored() {
         System.setProperty("jvm.snapshot.changed", "before");
@@ -39,7 +42,7 @@ class JvmSnapshotTest {
             System.clearProperty("jvm.snapshot.removed");
             System.setProperty("jvm.snapshot.added", "by GlassFish");
 
-            snapshot.restore();
+            snapshot.restore(HOST);
 
             assertThat(System.getProperty("jvm.snapshot.changed"), equalTo("before"));
             assertThat(System.getProperty("jvm.snapshot.removed"), equalTo("before"));
@@ -64,29 +67,77 @@ class JvmSnapshotTest {
         HttpsURLConnection.setDefaultSSLSocketFactory(glassfishs.getSocketFactory());
         HttpsURLConnection.setDefaultHostnameVerifier((host, session) -> true);
 
-        snapshot.restore();
+        snapshot.restore(HOST);
 
         assertThat(SSLContext.getDefault(), sameInstance(context));
         assertThat(HttpsURLConnection.getDefaultSSLSocketFactory(), sameInstance(factory));
         assertThat(HttpsURLConnection.getDefaultHostnameVerifier(), sameInstance(verifier));
     }
 
-    /** GlassFish adds one of its own, from a class loader that's closed after its stop. */
+    /**
+     * GlassFish adds one of its own, from a class loader that's closed after
+     * its stop; one the host adds meanwhile stays.
+     */
     @Test
-    void theSecurityProvidersAreRestored() {
-        Provider before = new Provider("JvmSnapshotTestBefore", "1", "added before the snapshot") { };
-        Security.addProvider(before);
+    void glassFishsSecurityProviderIsRemovedAndTheHostsStays() throws Exception {
+        GlassFishLoader glassfish = new GlassFishLoader();
         try {
             JvmSnapshot snapshot = JvmSnapshot.take();
-            Security.addProvider(new Provider("JvmSnapshotTestGlassFish", "1", "added by GlassFish") { });
+            Security.addProvider(glassfish.provider());
+            Security.addProvider(new Provider("JvmSnapshotTestHost", "1", "added by the host meanwhile") { });
 
-            snapshot.restore();
+            snapshot.restore(glassfish);
 
-            assertThat(Security.getProvider("JvmSnapshotTestGlassFish"), nullValue());
-            assertThat(Security.getProvider("JvmSnapshotTestBefore"), notNullValue());
+            assertThat(Security.getProvider(GlassFishsProvider.NAME), nullValue());
+            assertThat(Security.getProvider("JvmSnapshotTestHost"), notNullValue());
         } finally {
-            Security.removeProvider("JvmSnapshotTestBefore");
-            Security.removeProvider("JvmSnapshotTestGlassFish");
+            Security.removeProvider(GlassFishsProvider.NAME);
+            Security.removeProvider("JvmSnapshotTestHost");
+        }
+    }
+
+    /** A GlassFish that shares the host's class loader can't be told apart from it. */
+    @Test
+    void noSecurityProviderIsRemovedForAGlassFishOfTheHostsClassLoader() {
+        try {
+            JvmSnapshot snapshot = JvmSnapshot.take();
+            Security.addProvider(new GlassFishsProvider());
+
+            snapshot.restore(HOST);
+
+            assertThat(Security.getProvider(GlassFishsProvider.NAME), notNullValue());
+        } finally {
+            Security.removeProvider(GlassFishsProvider.NAME);
+        }
+    }
+
+    /** Stands in for GlassFish's own provider. */
+    public static final class GlassFishsProvider extends Provider {
+
+        static final String NAME = "JvmSnapshotTestGlassFish";
+
+        private static final long serialVersionUID = 1L;
+
+        public GlassFishsProvider() {
+            super(NAME, "1", "added by GlassFish");
+        }
+    }
+
+    /** Defines {@link GlassFishsProvider} anew, as GlassFish's class loader defines its own classes. */
+    private static final class GlassFishLoader extends ClassLoader {
+
+        GlassFishLoader() {
+            super(HOST);
+        }
+
+        Provider provider() throws Exception {
+            String name = GlassFishsProvider.class.getName();
+            byte[] bytes;
+            try (InputStream in = HOST.getResourceAsStream(name.replace('.', '/') + ".class")) {
+                bytes = in.readAllBytes();
+            }
+            Class<?> type = defineClass(name, bytes, 0, bytes.length);
+            return (Provider) type.getDeclaredConstructor().newInstance();
         }
     }
 }

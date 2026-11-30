@@ -10,6 +10,11 @@
  */
 package ee.omnifish.glassfish.admin.embedded;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.UnknownHostException;
 import java.util.List;
 
 /**
@@ -93,6 +98,29 @@ public final class EmbeddedPorts {
     /** Whether the IIOP and JMS ports are set, rather than left as Embedded's own {@code domain.xml} has them. */
     public boolean movesOthers() {
         return iiop != 0;
+    }
+
+    /**
+     * Whether something accepts a TCP connection on {@code port} at any of
+     * {@code localhost}'s addresses, as a listener bound to {@code ::1} only
+     * does, which the tests' URLs, on {@code localhost}, reach too.
+     */
+    public static boolean answers(int port) {
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName("localhost");
+        } catch (UnknownHostException e) {
+            addresses = new InetAddress[] {InetAddress.getLoopbackAddress()};
+        }
+        for (InetAddress address : addresses) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(address, port), 1000);
+                return true;
+            } catch (IOException e) {
+                // Not at this address.
+            }
+        }
+        return false;
     }
 
     /** The ports a child opens when it starts: HTTP, and unless it runs the {@code jar}, HTTPS. */

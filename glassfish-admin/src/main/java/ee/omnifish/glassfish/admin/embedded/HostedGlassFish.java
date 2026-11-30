@@ -12,8 +12,6 @@ package ee.omnifish.glassfish.admin.embedded;
 
 import java.io.IOException;
 import java.lang.System.Logger;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -268,6 +266,7 @@ public final class HostedGlassFish implements AutoCloseable {
             ClassLoader previous = thread.getContextClassLoader();
             GlassFishRuntime runtime = null;
             boolean started = false;
+            Throwable failure = null;
             try {
                 settings.systemProperties.forEach(System::setProperty);
                 thread.setContextClassLoader(loader);
@@ -297,16 +296,47 @@ public final class HostedGlassFish implements AutoCloseable {
                 started = true;
                 return running;
             } catch (GlassFishException | RuntimeException e) {
-                throw new IOException("GlassFish Embedded didn't start: " + e.getMessage(), e);
+                IOException didntStart = new IOException("GlassFish Embedded didn't start: " + e.getMessage(), e);
+                failure = didntStart;
+                throw didntStart;
+            } catch (IOException | Error e) {
+                failure = e;
+                throw e;
             } finally {
                 if (!started) {
-                    if (runtime != null) {
-                        shutDown(runtime);
-                    }
-                    snapshot.restore();
+                    rollBack(runtime, snapshot, loader, failure);
                 }
                 thread.setContextClassLoader(previous);
             }
+        }
+    }
+
+    /**
+     * Shut down what started, and restore the JVM, each step whatever the one
+     * before throws. What a step throws is added to {@code failure}, which
+     * the start throws, so it stays what the caller sees.
+     */
+    private static void rollBack(GlassFishRuntime runtime, JvmSnapshot snapshot, ClassLoader loader,
+            Throwable failure) {
+        if (runtime != null) {
+            try {
+                runtime.shutdown();
+            } catch (Throwable e) {
+                suppress(failure, e);
+            }
+        }
+        try {
+            snapshot.restore(loader);
+        } catch (Throwable e) {
+            suppress(failure, e);
+        }
+    }
+
+    private static void suppress(Throwable failure, Throwable e) {
+        if (failure != null && failure != e) {
+            failure.addSuppressed(e);
+        } else {
+            LOG.log(DEBUG, "Rolling GlassFish Embedded's start back: " + e);
         }
     }
 
@@ -333,7 +363,7 @@ public final class HostedGlassFish implements AutoCloseable {
             return;
         }
 
-        while (!answers(port)) {
+        while (!EmbeddedPorts.answers(port)) {
             if (System.nanoTime() - deadline >= 0) {
                 throw new IOException("GlassFish Embedded says it started, but nothing accepts connections on its "
                         + name + " port " + port + " after " + settings.listenerTimeout.toSeconds() + " seconds. When "
@@ -350,14 +380,7 @@ public final class HostedGlassFish implements AutoCloseable {
         }
     }
 
-    private static boolean answers(int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("localhost", port), 1000);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
+
 
     /**
      * The listener that gets the HTTPS port, with {@code secure}, or else the
@@ -503,19 +526,22 @@ public final class HostedGlassFish implements AutoCloseable {
                 // Each step on its own, as GlassFish's own shutdown hook may have taken some meanwhile.
                 try {
                     glassfish.stop();
-                } catch (GlassFishException | RuntimeException e) {
+                } catch (GlassFishException | RuntimeException | LinkageError e) {
                     LOG.log(DEBUG, "Stopping GlassFish Embedded: " + e.getMessage());
                 }
                 try {
                     glassfish.dispose();
-                } catch (GlassFishException | RuntimeException e) {
+                } catch (GlassFishException | RuntimeException | LinkageError e) {
                     LOG.log(DEBUG, "Disposing of GlassFish Embedded: " + e.getMessage());
                 }
                 shutDown(runtime);
             } finally {
                 Thread.currentThread().setContextClassLoader(previous);
-                snapshot.restore();
-                running = null;
+                try {
+                    snapshot.restore(loader);
+                } finally {
+                    running = null;
+                }
             }
         }
     }
@@ -523,7 +549,7 @@ public final class HostedGlassFish implements AutoCloseable {
     private static void shutDown(GlassFishRuntime runtime) {
         try {
             runtime.shutdown();
-        } catch (GlassFishException | RuntimeException e) {
+        } catch (GlassFishException | RuntimeException | LinkageError e) {
             LOG.log(DEBUG, "Shutting GlassFish Embedded's runtime down: " + e.getMessage());
         }
     }

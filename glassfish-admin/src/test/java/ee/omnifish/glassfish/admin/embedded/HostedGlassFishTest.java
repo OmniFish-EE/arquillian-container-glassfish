@@ -11,6 +11,7 @@
 package ee.omnifish.glassfish.admin.embedded;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.arrayContaining;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -19,18 +20,25 @@ import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.List;
 
 import org.glassfish.embeddable.BootstrapProperties;
+import org.glassfish.embeddable.CommandRunner;
+import org.glassfish.embeddable.Deployer;
 import org.glassfish.embeddable.GlassFish;
+import org.glassfish.embeddable.GlassFishException;
+import org.glassfish.embeddable.GlassFishProperties;
 import org.glassfish.embeddable.GlassFishRuntime;
 import org.glassfish.embeddable.spi.RuntimeBuilder;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -43,6 +51,12 @@ class HostedGlassFishTest {
 
     @TempDir
     Path tmp;
+
+    @AfterEach
+    void resetFakeRuntime() {
+        FakeRuntimeBuilder.startError = null;
+        FakeRuntimeBuilder.shutdownError = null;
+    }
 
     @Test
     void aGlassFishThatDoesntStartLeavesTheJvmAsItWas() {
@@ -77,13 +91,11 @@ class HostedGlassFishTest {
      */
     @Test
     void aGlassFishThatThrowsAnErrorLeavesTheJvmAsItWas() throws Exception {
-        Path services = Files.createDirectories(tmp.resolve("META-INF/services"));
-        Files.writeString(services.resolve(RuntimeBuilder.class.getName()), FailingBuilder.class.getName());
         HostedGlassFish.Settings settings = new HostedGlassFish.Settings()
                 .systemProperty("hosted.glassfish.test", "set");
         ClassLoader caller = Thread.currentThread().getContextClassLoader();
 
-        try (URLClassLoader loader = new URLClassLoader(new URL[] {tmp.toUri().toURL()}, getClass().getClassLoader())) {
+        try (URLClassLoader loader = loaderWith(FailingBuilder.class)) {
             NoClassDefFoundError e = assertThrows(NoClassDefFoundError.class,
                     () -> HostedGlassFish.start(loader, settings));
 
@@ -134,5 +146,147 @@ class HostedGlassFishTest {
 
     private static Path jarOf(Class<?> type) throws Exception {
         return Paths.get(type.getProtectionDomain().getCodeSource().getLocation().toURI());
+    }
+
+    /**
+     * A GlassFish that says it started, but doesn't listen, as GlassFish 7.1
+     * and 8.0 do when a listener fails: the start fails, naming the port.
+     */
+    @Test
+    void aGlassFishThatSaysItStartedButDoesntListenFails() throws Exception {
+        int port = closedPort();
+        HostedGlassFish.Settings settings = new HostedGlassFish.Settings()
+                .httpPort(port)
+                .awaitListeners(Duration.ofSeconds(1))
+                .systemProperty("hosted.glassfish.test", "set");
+
+        try (URLClassLoader loader = loaderWith(FakeRuntimeBuilder.class)) {
+            IOException e = assertThrows(IOException.class, () -> HostedGlassFish.start(loader, settings));
+
+            assertThat(e.getMessage(), startsWith("GlassFish Embedded says it started, but nothing accepts "
+                    + "connections on its HTTP port " + port + " after 1 seconds."));
+            assertThat(System.getProperty("hosted.glassfish.test"), nullValue());
+        }
+    }
+
+    /**
+     * When shutting down what started fails too, the start's own failure is
+     * what comes out, with the other suppressed, and the JVM is still
+     * restored.
+     */
+    @Test
+    void aFailingShutdownLeavesTheStartsFailureAndTheJvmRestored() throws Exception {
+        NoClassDefFoundError startError = new NoClassDefFoundError("at the start");
+        NoClassDefFoundError shutdownError = new NoClassDefFoundError("at the shutdown");
+        FakeRuntimeBuilder.startError = startError;
+        FakeRuntimeBuilder.shutdownError = shutdownError;
+        HostedGlassFish.Settings settings = new HostedGlassFish.Settings()
+                .systemProperty("hosted.glassfish.test", "set");
+        ClassLoader caller = Thread.currentThread().getContextClassLoader();
+
+        try (URLClassLoader loader = loaderWith(FakeRuntimeBuilder.class)) {
+            NoClassDefFoundError e = assertThrows(NoClassDefFoundError.class,
+                    () -> HostedGlassFish.start(loader, settings));
+
+            assertThat(e, sameInstance(startError));
+            assertThat(e.getSuppressed(), arrayContaining(shutdownError));
+            assertThat(System.getProperty("hosted.glassfish.test"), nullValue());
+            assertThat(Thread.currentThread().getContextClassLoader(), sameInstance(caller));
+        }
+    }
+
+    /** A class loader that finds {@code builder} as GlassFish's runtime. */
+    private URLClassLoader loaderWith(Class<? extends RuntimeBuilder> builder) throws IOException {
+        Path dir = Files.createDirectories(tmp.resolve(builder.getSimpleName()));
+        Path services = Files.createDirectories(dir.resolve("META-INF/services"));
+        Files.writeString(services.resolve(RuntimeBuilder.class.getName()), builder.getName());
+        return new URLClassLoader(new URL[] {dir.toUri().toURL()}, getClass().getClassLoader());
+    }
+
+    private static int closedPort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    /** A GlassFish runtime that starts without listening, or fails as it's told. */
+    public static final class FakeRuntimeBuilder implements RuntimeBuilder {
+
+        static volatile Error startError;
+        static volatile Error shutdownError;
+
+        @Override
+        public GlassFishRuntime build(BootstrapProperties properties, ClassLoader classLoader) {
+            return new FakeRuntime();
+        }
+
+        @Override
+        public boolean handles(BootstrapProperties properties) {
+            return true;
+        }
+    }
+
+    private static final class FakeRuntime extends GlassFishRuntime {
+
+        @Override
+        public GlassFish newGlassFish(GlassFishProperties properties) {
+            return new FakeGlassFish();
+        }
+
+        @Override
+        public void shutdown() throws GlassFishException {
+            shutdownInternal();
+            if (FakeRuntimeBuilder.shutdownError != null) {
+                throw FakeRuntimeBuilder.shutdownError;
+            }
+        }
+    }
+
+    private static final class FakeGlassFish implements GlassFish {
+
+        private Status status = Status.INIT;
+
+        @Override
+        public void start() {
+            if (FakeRuntimeBuilder.startError != null) {
+                throw FakeRuntimeBuilder.startError;
+            }
+            status = Status.STARTED;
+        }
+
+        @Override
+        public void stop() {
+            status = Status.STOPPED;
+        }
+
+        @Override
+        public void dispose() {
+            status = Status.DISPOSED;
+        }
+
+        @Override
+        public Status getStatus() {
+            return status;
+        }
+
+        @Override
+        public <T> T getService(Class<T> serviceType) {
+            return null;
+        }
+
+        @Override
+        public <T> T getService(Class<T> serviceType, String serviceName) {
+            return null;
+        }
+
+        @Override
+        public Deployer getDeployer() {
+            return null;
+        }
+
+        @Override
+        public CommandRunner getCommandRunner() {
+            return null;
+        }
     }
 }
