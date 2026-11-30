@@ -10,6 +10,11 @@
  */
 package ee.omnifish.glassfish.admin.embedded;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.UnknownHostException;
 import java.util.List;
 
 /**
@@ -93,6 +98,50 @@ public final class EmbeddedPorts {
     /** Whether the IIOP and JMS ports are set, rather than left as Embedded's own {@code domain.xml} has them. */
     public boolean movesOthers() {
         return iiop != 0;
+    }
+
+    /**
+     * Whether something accepts a TCP connection on {@code port} at any of
+     * {@code localhost}'s addresses, as a listener bound to {@code ::1} only
+     * does, which the tests' URLs, on {@code localhost}, reach too. The probe
+     * itself doesn't count: on a free port in the ephemeral range, its own
+     * socket can get that port, and connect to itself.
+     */
+    public static boolean answers(int port) {
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName("localhost");
+        } catch (UnknownHostException e) {
+            addresses = new InetAddress[] {InetAddress.getLoopbackAddress()};
+        }
+        for (InetAddress address : addresses) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(address, port), 1000);
+                if (reachedListener(socket)) {
+                    return true;
+                }
+            } catch (IOException e) {
+                // Not at this address.
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether {@code socket}, just connected, reached a listener, rather than
+     * itself, as Linux and Windows let a socket do whose local port the OS
+     * picked equal to the one it connects to. Such a socket is reset as it
+     * closes: closed as usual, it would leave the port in {@code TIME_WAIT},
+     * which on Linux keeps a listener from binding it. Package-private for
+     * unit tests.
+     */
+    static boolean reachedListener(Socket socket) throws IOException {
+        if (!socket.getLocalSocketAddress().equals(socket.getRemoteSocketAddress())) {
+            return true;
+        }
+
+        socket.setSoLinger(true, 0);
+        return false;
     }
 
     /** The ports a child opens when it starts: HTTP, and unless it runs the {@code jar}, HTTPS. */

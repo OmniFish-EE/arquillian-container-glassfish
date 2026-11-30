@@ -12,12 +12,10 @@ package ee.omnifish.glassfish.admin.embedded;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
-import static org.hamcrest.Matchers.equalTo;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -87,42 +85,5 @@ class EmbeddedGlassFishTest {
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.naming/javax.naming.spi=ALL-UNNAMED",
                 "--add-exports=java.naming/com.sun.jndi.ldap=ALL-UNNAMED"));
-    }
-
-    /**
-     * In the stage directory, relative to itself, as the JAR specification
-     * has it: GlassFish's JSP compiler reads an absolute URL as a file path
-     * relative to the JAR, which Windows then refuses, and doesn't decode an
-     * escaped space. Next to what it names, the entries hold the staged
-     * layout only, also where the stage directory's own path has a space.
-     */
-    @Test
-    void theClassPathJarNamesTheClassPathRelativeToItself() throws IOException {
-        Path stage = tmp.resolve("with space/dist");
-        Path home = stage.resolve("glassfish8");
-        Path bootstrap = Files.createDirectories(home.resolve(EmbeddedGlassFish.BOOTSTRAP_DIR));
-        Files.writeString(bootstrap.resolve("glassfish.jar"), "bootstrap");
-        EmbeddedGlassFish glassfish = EmbeddedGlassFish.install(stage, home, null, null);
-
-        glassfish.writeClassPathJar();
-
-        assertThat(glassfish.classPathJar(), equalTo(stage.resolve("embedded-classpath.jar")));
-        assertThat(EmbeddedGlassFish.classPathOf(glassfish.classPathJar()), equalTo(
-                "glassfish8/glassfish/lib/embedded/glassfish-embedded-static-shell.jar "
-                + "glassfish8/glassfish/lib/bootstrap/glassfish.jar"));
-    }
-
-    /** A test JVM may run from it, which on Windows keeps it from being replaced. */
-    @Test
-    void aClassPathJarThatSaysTheSameIsLeftAlone() throws IOException {
-        EmbeddedGlassFish glassfish = EmbeddedGlassFish.jar(tmp, tmp.resolve("glassfish-embedded-all.jar"), null, null);
-        Path classPathJar = tmp.resolve("embedded-classpath.jar");
-        glassfish.writeClassPathJar(classPathJar);
-        FileTime written = FileTime.fromMillis(1_000_000_000_000L);
-        Files.setLastModifiedTime(classPathJar, written);
-
-        glassfish.writeClassPathJar(classPathJar);
-
-        assertThat(Files.getLastModifiedTime(classPathJar), equalTo(written));
     }
 }

@@ -66,9 +66,9 @@ import static ee.omnifish.arquillian.container.glassfish.pool.PoolConfig.SYS_SYS
  *
  * <p>When the test JVMs host GlassFish Embedded themselves, with
  * {@code <embeddedMode>in-process</embeddedMode>}, it sets
- * {@value #EMBEDDED_CLASSPATH}, the JAR that names GlassFish's class path,
- * and {@value #EMBEDDED_JVM_OPTIONS}, GlassFish's module options, which the
- * extension adds to failsafe's class path and {@code argLine}.
+ * {@value #EMBEDDED_JVM_OPTIONS}, GlassFish's module options, which the
+ * extension adds to failsafe's {@code argLine}. GlassFish itself loads from
+ * the stage directory, in a class loader of its own.
  */
 @Mojo(name = "up", defaultPhase = LifecyclePhase.PRE_INTEGRATION_TEST, threadSafe = true)
 public class UpMojo extends AbstractStagingPoolMojo {
@@ -79,9 +79,6 @@ public class UpMojo extends AbstractStagingPoolMojo {
      * {@code up} sets it.
      */
     static final String STAGED_SOURCE = "gf.pool.stagedSource";
-
-    /** The JAR whose manifest names the class path of the GlassFish the test JVMs host. */
-    static final String EMBEDDED_CLASSPATH = "gf.pool.embeddedClasspath";
 
     /** The module options of the GlassFish the test JVMs host, for failsafe's {@code argLine}. */
     static final String EMBEDDED_JVM_OPTIONS = "gf.pool.embeddedJvmOptions";
@@ -142,11 +139,10 @@ public class UpMojo extends AbstractStagingPoolMojo {
     }
 
     /**
-     * Set {@value #EMBEDDED_CLASSPATH} and {@value #EMBEDDED_JVM_OPTIONS} in
-     * {@code projectProperties} when the test JVMs host the pool's GlassFish
-     * Embedded themselves. Unlike the layout, they're what the staging gave,
-     * so a value the extension defaulted is replaced. Package-private for
-     * unit tests.
+     * Set {@value #EMBEDDED_JVM_OPTIONS} in {@code projectProperties} when
+     * the test JVMs host the pool's GlassFish Embedded themselves. Unlike the
+     * layout, it's what the staging gave, so a value the extension defaulted
+     * is replaced. Package-private for unit tests.
      */
     static void publishHosting(Properties projectProperties, PoolConfig config) throws MojoExecutionException {
         Path poolDir = config.poolDir();
@@ -156,7 +152,6 @@ public class UpMojo extends AbstractStagingPoolMojo {
             }
 
             EmbeddedGlassFish glassfish = EmbeddedPool.read(poolDir).orElseThrow();
-            projectProperties.setProperty(EMBEDDED_CLASSPATH, glassfish.classPathJar().toAbsolutePath().toString());
             projectProperties.setProperty(EMBEDDED_JVM_OPTIONS, String.join(" ", glassfish.moduleOptions()));
         } catch (IOException e) {
             throw new MojoExecutionException("Could not read the pool's GlassFish Embedded: " + e.getMessage(), e);

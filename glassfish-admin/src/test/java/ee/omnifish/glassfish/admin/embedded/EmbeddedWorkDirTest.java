@@ -13,6 +13,7 @@ package ee.omnifish.glassfish.admin.embedded;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -260,6 +261,20 @@ class EmbeddedWorkDirTest {
             assertThat(Files.readString(workDir.domainDir().resolve("config/domain.xml")),
                     containsString("name=\"default_JMS_host\" port=\"14854\""));
             assertThat(Files.readString(template), equalTo(DOMAIN_XML));
+        }
+    }
+
+    /** A domain.xml that isn't there fails it, and leaves no half-made directory behind. */
+    @Test
+    void aHostWhoseDomainXmlIsMissingLeavesNothingBehind() throws Exception {
+        Path jar = jar(tmp.resolve("glassfish-embedded-all-8.0.5.jar"), "<domain embedded=\"true\"/>");
+        Path work = tmp.resolve("work");
+
+        assertThrows(IOException.class, () -> EmbeddedWorkDir.forHost(work, OWNER,
+                EmbeddedGlassFish.jar(tmp, jar, null, null), SLOT, null, tmp.resolve("missing-domain.xml")));
+
+        try (Stream<Path> entries = Files.list(work)) {
+            assertThat(entries.collect(Collectors.toList()), empty());
         }
     }
 

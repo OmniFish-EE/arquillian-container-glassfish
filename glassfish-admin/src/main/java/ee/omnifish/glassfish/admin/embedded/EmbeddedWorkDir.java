@@ -161,10 +161,20 @@ public final class EmbeddedWorkDir implements AutoCloseable {
         Path dir = parent.resolve(PREFIX + pid + "-" + HOSTED.incrementAndGet());
         delete(dir);
         Files.createDirectories(dir);
-        if (glassfish.isJar() && glassfish.trustStore() != null) {
-            copyTrustStore(glassfish, dir.resolve(TRUST_STORE));
+        try {
+            if (glassfish.isJar() && glassfish.trustStore() != null) {
+                copyTrustStore(glassfish, dir.resolve(TRUST_STORE));
+            }
+            addDomain(dir.resolve(DOMAIN_DIR), glassfish, ports, instanceRoot, domainXml);
+        } catch (IOException | RuntimeException | Error e) {
+            // Nothing returns a handle to it, so nothing else would remove it.
+            try {
+                delete(dir);
+            } catch (IOException deleting) {
+                e.addSuppressed(deleting);
+            }
+            throw e;
         }
-        addDomain(dir.resolve(DOMAIN_DIR), glassfish, ports, instanceRoot, domainXml);
 
         return new EmbeddedWorkDir(dir, null, glassfish.stageDir());
     }

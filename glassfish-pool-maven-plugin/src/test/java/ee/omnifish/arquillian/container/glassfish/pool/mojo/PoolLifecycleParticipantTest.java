@@ -240,14 +240,14 @@ class PoolLifecycleParticipantTest {
     }
 
     /**
-     * Failsafe puts GlassFish after the project's dependencies, so the
-     * Jakarta EE APIs, which GlassFish has, are left out, and it forks with
-     * GlassFish's module options, which up sets after this, and failsafe
-     * replaces when it forks. Without an argLine of its own, failsafe's
-     * takes the argLine property, as jacoco sets it.
+     * Failsafe forks with GlassFish's module options, which up sets after
+     * this, and failsafe replaces when it forks. Without an argLine of its
+     * own, failsafe's takes the argLine property, as jacoco sets it. The
+     * test class path stays as it is: GlassFish loads from the stage
+     * directory, in a class loader of its own.
      */
     @Test
-    void testJvmsThatHostGlassFishGetItsClassPathAndModuleOptions() {
+    void testJvmsThatHostGlassFishGetOnlyItsModuleOptions() {
         MavenProject project = new MavenProject();
         Plugin failsafe = new Plugin();
         PluginExecution execution = new PluginExecution();
@@ -258,10 +258,8 @@ class PoolLifecycleParticipantTest {
 
         for (Xpp3Dom configuration : List.of((Xpp3Dom) failsafe.getConfiguration(),
                 (Xpp3Dom) execution.getConfiguration())) {
-            assertEquals(List.of("${gf.pool.embeddedClasspath}"),
-                    values(configuration.getChild("additionalClasspathElements")));
-            assertEquals(List.of("jakarta.*:*", "org.glassfish.main.extras:*"),
-                    values(configuration.getChild("classpathDependencyExcludes")));
+            assertNull(configuration.getChild("additionalClasspathElements"));
+            assertNull(configuration.getChild("classpathDependencyExcludes"));
             assertEquals("${argLine} @{gf.pool.embeddedJvmOptions}", configuration.getChild("argLine").getValue());
         }
         // As @{...} stays as it is when unset, which would break the fork.
@@ -284,8 +282,7 @@ class PoolLifecycleParticipantTest {
 
         Xpp3Dom configuration = (Xpp3Dom) failsafe.getConfiguration();
         assertEquals("-Xmx1g @{gf.pool.embeddedJvmOptions}", configuration.getChild("argLine").getValue());
-        assertEquals(List.of("extra.jar", "${gf.pool.embeddedClasspath}"),
-                values(configuration.getChild("additionalClasspathElements")));
+        assertEquals(List.of("extra.jar"), values(configuration.getChild("additionalClasspathElements")));
         assertNull(project.getProperties().getProperty("argLine"));
     }
 

@@ -6,7 +6,8 @@
     <!--
         ManualIT starts and stops these itself, one at a time: the test JVM
         hosts one GlassFish at a time. ManualIT writes the user's domain.xml
-        and instance root before it starts the containers that take them.
+        and instance root, and the domain.xml whose listener GlassFish can't
+        bind, before it starts the containers that take them.
         Arquillian takes several containers in a group only.
     -->
     <group qualifier="manual" default="true">
@@ -21,6 +22,13 @@
                 <property name="poolDir">${gf.pool.dir}</property>
                 <property name="leaseTimeoutSeconds">120</property>
                 <property name="configurationXml">${pool.it.userConfig}/domain.xml</property>
+            </configuration>
+        </container>
+        <container qualifier="listener-unbindable" mode="manual">
+            <configuration>
+                <property name="poolDir">${gf.pool.dir}</property>
+                <property name="leaseTimeoutSeconds">120</property>
+                <property name="configurationXml">${pool.it.userConfig}/unbindable-domain.xml</property>
             </configuration>
         </container>
         <container qualifier="with-instance-root" mode="manual">

@@ -23,8 +23,6 @@ import java.security.cert.CertificateFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.jar.Attributes;
-import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -92,9 +90,8 @@ class EmbeddedPoolTest {
     }
 
     /**
-     * With in-process, the test JVMs host GlassFish themselves, from the class
-     * path that a JAR in the stage directory names, which the extension adds
-     * to failsafe's.
+     * With in-process, the test JVMs host GlassFish themselves, from the
+     * stage directory.
      */
     @Test
     void theDescriptionSaysWhetherTheTestJvmsHostGlassFish() throws Exception {
@@ -106,10 +103,7 @@ class EmbeddedPoolTest {
 
         EmbeddedPool.write(pool, glassfish, "embedded-web", EmbeddedPool.IN_PROCESS);
         assertThat(EmbeddedPool.isInProcess(pool), is(true));
-        try (JarFile classPathJar = new JarFile(glassfish.classPathJar().toFile())) {
-            assertThat(classPathJar.getManifest().getMainAttributes().getValue(Attributes.Name.CLASS_PATH),
-                    equalTo("glassfish-embedded-web-8.0.5.jar"));
-        }
+        assertThat(Files.exists(stage.resolve("embedded-classpath.jar")), is(false));
 
         EmbeddedPool.write(pool, glassfish, "embedded-web");
         assertThat(EmbeddedPool.isInProcess(pool), is(false));

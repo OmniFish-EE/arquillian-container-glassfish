@@ -20,7 +20,7 @@ assert log.contains('Started GlassFish Embedded in this test JVM, on pool slot '
 def summary = { String execution -> new File(basedir, "target/failsafe-reports/${execution}.xml").text }
 assert summary('one-jvm').contains('<skipped>1</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
-assert summary('manual').contains('<completed>9</completed>')
+assert summary('manual').contains('<completed>12</completed>')
 
 // The same tests, with an overlay: the test JVMs host GlassFish through the static shell of the Full ZIP, which
 // serves HTTPS. From GlassFish 9 on, Mojarra comes as its API and its implementation, which the pom then overlays
@@ -39,7 +39,7 @@ assert overlaid.exitValue() == 0 : overlayLog
 assert overlayLog.contains('Overlaid ')
 assert summary('one-jvm').contains('<skipped>0</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
-assert summary('manual').contains('<completed>9</completed>')
+assert summary('manual').contains('<completed>12</completed>')
 assert records().isEmpty()
 
 // The invoker counts a script that returns anything but true or null as failed.

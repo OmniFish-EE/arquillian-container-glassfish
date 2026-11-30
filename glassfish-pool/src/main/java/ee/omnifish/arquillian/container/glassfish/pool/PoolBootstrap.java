@@ -58,6 +58,12 @@ public final class PoolBootstrap {
     /** How long {@code down} waits for the runs that host GlassFish in their own JVM to stop. */
     private static final Duration HOSTED_RUN_STOP_TIMEOUT = Duration.ofMinutes(2);
 
+    /**
+     * How long the stop after a build waits for a run of this JVM, from
+     * another class loader's copy of the pool, to hand its slot back.
+     */
+    private static final Duration OWN_RUN_HAND_BACK_TIMEOUT = Duration.ofSeconds(30);
+
     // ANSI colors used for the [LIVE] tag — mirrors ProgressListener's [RUNNING]/[FAILED] styling.
     private static final String WHITE = "[37m";
     private static final String BOLD_GREEN = "[1;32m";
@@ -217,7 +223,7 @@ public final class PoolBootstrap {
      *         them as they are
      */
     public static void down(PoolConfig config) {
-        down(config, false);
+        down(config, null);
     }
 
     /**
@@ -226,16 +232,25 @@ public final class PoolBootstrap {
      * run. Its own end, or that of the last run, stops it.
      */
     public static void downAfterBuild(PoolConfig config) {
-        down(config, true);
+        downAfterBuild(config, OWN_RUN_HAND_BACK_TIMEOUT);
     }
 
-    private static void down(PoolConfig config, boolean keepOtherRuns) {
-        stopSlots(config, keepOtherRuns);
+    /**
+     * {@link #downAfterBuild}, waiting up to {@code ownRunHandBack} for each
+     * run of this JVM to hand its slot back. Package-private for unit tests.
+     */
+    static void downAfterBuild(PoolConfig config, Duration ownRunHandBack) {
+        down(config, ownRunHandBack);
+    }
+
+    /** Down, but with {@code ownRunHandBack} set, only the slots it can mark as its own: see {@link #holdRunMark}. */
+    private static void down(PoolConfig config, Duration ownRunHandBack) {
+        stopSlots(config, ownRunHandBack);
         // Only now: if Maven exits while the stop runs, or after it failed, the shutdown hook stops the pool.
         STARTED_POOLS.remove(poolKey(config));
     }
 
-    private static void stopSlots(PoolConfig config, boolean keepOtherRuns) {
+    private static void stopSlots(PoolConfig config, Duration ownRunHandBack) {
         Path poolDir = config.poolDir();
         if (!isDirectory(poolDir)) {
             return;
@@ -244,8 +259,8 @@ public final class PoolBootstrap {
         List<Integer> slots = listSlotIndices(poolDir);
         List<PoolLocks.Held> runMarks = new ArrayList<>();
         try {
-            if (keepOtherRuns) {
-                slots.removeIf(slot -> !holdRunMark(poolDir, slot, runMarks));
+            if (ownRunHandBack != null) {
+                slots.removeIf(slot -> !holdRunMark(poolDir, slot, ownRunHandBack, runMarks));
             } else {
                 stopHostedRuns(config, slots);
             }
@@ -649,17 +664,29 @@ public final class PoolBootstrap {
      * with this stop on Ctrl+C, nor a test JVM's lease keeps a slot running:
      * on Ctrl+C, the build's own test JVMs may still hold theirs. This stop
      * shares the mark of a run of this JVM, so the slot stays marked until
-     * it's stopped, also when that run hands it back first.
+     * it's stopped, also when that run hands it back first. A run of this
+     * JVM from another class loader's copy of the pool, as the command-line
+     * run has beside the build extension, gets up to {@code ownRunHandBack}
+     * to hand its slot back, after which this stop holds the mark itself.
+     * Only a slot it holds the mark of is stopped: one it can't mark stays
+     * running, with a warning, for {@code down} to stop.
      */
-    private static boolean holdRunMark(Path poolDir, int slot, List<PoolLocks.Held> runMarks) {
+    private static boolean holdRunMark(Path poolDir, int slot, Duration ownRunHandBack,
+            List<PoolLocks.Held> runMarks) {
         PoolLocks.Held runMark;
         try {
-            runMark = PoolLocks.tryLockUnlessHeldElsewhere(PoolPaths.runLockFile(poolDir, slot));
+            runMark = PoolLocks.tryLockUnlessHeldElsewhere(PoolPaths.runLockFile(poolDir, slot), ownRunHandBack);
         } catch (IOException e) {
-            // Can't be locked, so it can't be a run's mark either.
-            return true;
+            LOG.warning("Slot " + slot + " stays running: its run lock can't be taken, " + e.getMessage()
+                    + ". glassfish-pool:down stops it.");
+            return false;
         }
         if (runMark == null) {
+            return false;
+        }
+        if (!runMark.holdsLock()) {
+            LOG.warning("Slot " + slot + " stays running: a glassfish-pool:run of this JVM still held it after "
+                    + ownRunHandBack.toSeconds() + " seconds. glassfish-pool:down stops it.");
             return false;
         }
 

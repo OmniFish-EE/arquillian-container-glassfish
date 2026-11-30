@@ -71,12 +71,10 @@ import static ee.omnifish.glassfish.maven.LifecycleSupport.forwardServerLogColor
  *
  * <p>When the test JVMs host GlassFish Embedded themselves, with
  * {@code <embeddedMode>in-process</embeddedMode>} on an Embedded
- * {@code <edition>}, it also gives failsafe what they need for that: the JAR
- * that names GlassFish's class path as an {@code additionalClasspathElement},
- * GlassFish's module options in its {@code argLine}, and the exclusion of
- * the Jakarta EE APIs and other GlassFish Embedded JARs from the test class
- * path, as those come before the additional elements, and an older API would
- * mask GlassFish's own. {@code up} sets the values those refer to.
+ * {@code <edition>}, it also gives failsafe what they need for that:
+ * GlassFish's module options in its {@code argLine}, which {@code up} sets.
+ * GlassFish loads from the stage directory, in a class loader of its own, so
+ * the test class path keeps the tests' own libraries.
  *
  * <p>Binding and forwarding are shared with {@code glassfish-maven-plugin};
  * see {@link ee.omnifish.glassfish.maven.LifecycleSupport}.
@@ -90,14 +88,6 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     static final String DEBUG_PROPERTY = "glassfish.debug";
     static final String EDITION_PROPERTY = "gf.pool.edition";
     static final String EMBEDDED_MODE_PROPERTY = "gf.pool.embeddedMode";
-
-    /**
-     * What a test JVM that hosts GlassFish mustn't have on its class path,
-     * where it would come before GlassFish's: the Jakarta EE APIs, which
-     * GlassFish has in the versions it implements, and other GlassFish
-     * Embedded JARs.
-     */
-    static final List<String> HOSTING_EXCLUDES = List.of("jakarta.*:*", "org.glassfish.main.extras:*");
 
     private static final Logger LOG = LoggerFactory.getLogger(PoolLifecycleParticipant.class);
 
@@ -302,13 +292,12 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
 
     /**
      * Give failsafe what test JVMs that host GlassFish need, in the plugin's
-     * configuration and each execution's: the class path JAR as an
-     * {@code additionalClasspathElement}, the module options at the end of
+     * configuration and each execution's: the module options at the end of
      * the {@code argLine}, as {@code @{...}}, which failsafe replaces when it
-     * forks, after {@code up}, and {@link #HOSTING_EXCLUDES}. Without an
-     * {@code argLine} of its own, failsafe's takes the {@code argLine}
-     * property, as jacoco and {@code -DargLine} set it. The properties
-     * default to empty, as {@code @{...}} stays as it is when unset.
+     * forks, after {@code up}. Without an {@code argLine} of its own,
+     * failsafe's takes the {@code argLine} property, as jacoco and
+     * {@code -DargLine} set it. The properties default to empty, as
+     * {@code @{...}} stays as it is when unset.
      * Package-private for unit tests.
      */
     static void hostInTestJvms(MavenProject project, Plugin failsafe) {
@@ -324,12 +313,6 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
         if (configuration == null) {
             configuration = new Xpp3Dom("configuration");
         }
-        addEntry(configuration, "additionalClasspathElements", "additionalClasspathElement",
-                "${" + UpMojo.EMBEDDED_CLASSPATH + "}");
-        for (String exclude : HOSTING_EXCLUDES) {
-            addEntry(configuration, "classpathDependencyExcludes", "classpathDependencyExclude", exclude);
-        }
-
         String options = "@{" + UpMojo.EMBEDDED_JVM_OPTIONS + "}";
         Xpp3Dom argLine = configuration.getChild("argLine");
         if (argLine == null) {
@@ -343,22 +326,5 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
             argLine.setValue(argLine.getValue().trim() + " " + options);
         }
         return configuration;
-    }
-
-    /** Add {@code value} to the list {@code list} of {@code configuration}, unless it has it. */
-    private static void addEntry(Xpp3Dom configuration, String list, String entry, String value) {
-        Xpp3Dom entries = configuration.getChild(list);
-        if (entries == null) {
-            entries = new Xpp3Dom(list);
-            configuration.addChild(entries);
-        }
-        for (Xpp3Dom existing : entries.getChildren()) {
-            if (value.equals(existing.getValue())) {
-                return;
-            }
-        }
-        Xpp3Dom added = new Xpp3Dom(entry);
-        added.setValue(value);
-        entries.addChild(added);
     }
 }

@@ -615,6 +615,11 @@ $ mvn glassfish-pool:run
   apply, and `run` says so. To debug the application, debug Maven, as
   `mvnDebug` does. GlassFish logs on Maven's console, through
   `java.util.logging`.
+- **What the start checks:** nothing may answer on the slot's HTTP and
+  HTTPS ports before GlassFish boots, and after its start, each must accept
+  a connection within 30 seconds. GlassFish says it started also when a
+  listener failed: then it logs `NCLS-CORE-00019`, "Shutting down server due
+  to startup exception", with the reason, and `run` fails, naming the port.
 - **Ending it:** Ctrl+C stops GlassFish and hands the slot back.
   `glassfish-pool:down` from another terminal asks the run to stop, through
   a file in the slot's directory that the run watches, as it can't end the
@@ -622,9 +627,10 @@ $ mvn glassfish-pool:run
   goal then returns, so a later goal of the same invocation still runs. A
   GlassFish that doesn't stop can't be killed apart from Maven.
 - **What Maven's JVM gets back:** GlassFish sets some thirty system
-  properties, and replaces the JVM's default TLS context with one that
-  trusts the pool's truststore. When it stops, those are as they were, so
-  Maven's own HTTPS requests work after the run. What GlassFish changed in
+  properties, replaces the JVM's default TLS context with one that trusts
+  the pool's truststore, and adds a security provider of its own. When it
+  stops, those are as they were, so Maven's own HTTPS requests work after
+  the run. What GlassFish changed in
   the configuration of `java.util.logging` stays, which is harmless for
   `mvn`, which exits after the run.
 - **mvnd:** its daemon would keep what GlassFish leaves in the JVM for its
@@ -726,9 +732,9 @@ JVM leases, and the undeploy ends that child.
 ### GlassFish Embedded in the test JVM
 
 With `<embeddedMode>in-process</embeddedMode>`, each test JVM hosts GlassFish
-Embedded itself, on the ports of the slot it leases, as the
-`glassfish-embedded` Arquillian Container runs it, and deploys to it while it
-runs.
+Embedded itself, on the ports of the slot it leases, and deploys to it while
+it runs. GlassFish loads from the stage directory, with a class loader of its
+own, as `run` loads it in Maven's JVM.
 
 ```xml
 <plugin>
@@ -752,24 +758,35 @@ runs.
   slot is released.
 - **What the extension gives failsafe,** when `<edition>` and
   `<embeddedMode>` are in the plugin's configuration, or properties:
-  - GlassFish's class path, as an `additionalClasspathElement`:
-    `${gf.pool.embeddedClasspath}`, the JAR `up` writes as
-    `stageDir/embedded-classpath.jar`, whose manifest names the staged JAR,
-    or the static shell and its bootstrap JARs, relative to it.
-  - GlassFish's module options, at the end of the `argLine`:
-    `@{gf.pool.embeddedJvmOptions}`, which `up` sets. Without an `argLine`
-    of its own, failsafe's takes the `argLine` property, as jacoco and
-    `-DargLine` set it.
-  - `classpathDependencyExcludes` of `jakarta.*:*` and
-    `org.glassfish.main.extras:*`: failsafe puts the additional elements
-    after the project's dependencies, where an older Jakarta EE API, or
-    even a same-level API of other versions, breaks GlassFish, and another
-    GlassFish Embedded JAR would mask the staged one and its overlays. The
-    tests compile against the API as before, and run with GlassFish's.
+  GlassFish's module options, at the end of the `argLine`:
+  `@{gf.pool.embeddedJvmOptions}`, which `up` sets. Without an `argLine` of
+  its own, failsafe's takes the `argLine` property, as jacoco and
+  `-DargLine` set it. The test class path stays as it is.
+- **What the tests and the applications share:** the JDK, and GlassFish's
+  embeddable API, `org.glassfish.embeddable` and its `spi`, which the
+  Arquillian Container calls GlassFish through, and which comes with it.
+  Nothing else: the tests keep their own libraries and their own Jakarta EE
+  API, which don't mask GlassFish's, nor an application's classes, as
+  against a GlassFish in another JVM. So tests that use a client API, such
+  as REST, JSON or WebSocket, need its implementation as a test dependency,
+  `glassfish-client-ee11` for instance. A test's `new InitialContext()`
+  reaches the running GlassFish's naming, through the builder GlassFish
+  sets for the whole JVM, unless the tests have a GlassFish of their own.
 - **What the test JVM checks:** the Arquillian Container fails at its start
-  when GlassFish isn't on the class path, when another JAR masks the staged
-  one, or when the JVM lacks a module option, and says what to add.
-  Without the extension, give failsafe those three things yourself.
+  when the test class path lacks GlassFish's embeddable API, or the JVM
+  lacks a module option, and says what to add. Without the extension, give
+  failsafe the module options yourself. It warns when the tests have a
+  GlassFish of their own, as a dependency on `glassfish-embedded-all` gives
+  them: its classes and `jndi.properties` would come first for the tests'
+  code, beside the GlassFish that runs. It also
+  fails when something answers on the slot's HTTP or HTTPS port before
+  GlassFish boots, or when one of them doesn't accept a connection within
+  30 seconds after GlassFish's start. That's a check that the port answers,
+  not of what answers: GlassFish says it started also when a listener
+  failed, and logs why as `NCLS-CORE-00019`, "Shutting down server due to
+  startup exception". After such a failure, GlassFish 7.1, 8.0 and 9.0's
+  milestones leave a thread of their own that keeps a processor busy until
+  the test JVM exits.
 - **One GlassFish per test JVM:** containers that share a slot, through
   `slotGroup`, share its GlassFish. A container on another slot of the same
   test JVM fails at its start; give it the same `slotGroup`, or use
@@ -794,9 +811,12 @@ runs.
   context with one that trusts the pool's truststore copy, which the
   application uses, and so do the tests' own HTTPS requests while it runs.
 - **What the JVM gets back:** after the stop, the JVM's system properties,
-  of which GlassFish sets some thirty, and its default TLS context are as
-  they were. What GlassFish changed in the configuration of
-  `java.util.logging` stays.
+  of which GlassFish sets some thirty, its default TLS context and its
+  security providers are as they were, also after a start that failed.
+  What GlassFish changed in the configuration of `java.util.logging` stays,
+  and so do daemon threads of its own, which keep its class loader: each
+  start in one test JVM, such as a manual container's restart, loads
+  GlassFish's classes again.
 - **The stage directory** records the test JVM as a host while GlassFish
   runs, so staging doesn't replace what it runs from. The pool never ends
   a test JVM: `down` and the stop after the build leave it, and `status`

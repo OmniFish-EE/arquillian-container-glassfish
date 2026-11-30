@@ -90,6 +90,21 @@
                 <artifactId>simple-glassfish-api</artifactId>
                 <version>${version.simple-glassfish-api}</version>
             </dependency>
+            <!--
+                GlassFish's web embedding API, whose org.glassfish.embeddable.web.Context
+                extends the Servlet API's ServletContext: for tests of what a host shares
+                with the GlassFish it hosts.
+            -->
+            <dependency>
+                <groupId>org.glassfish.main.web</groupId>
+                <artifactId>web-embed-api</artifactId>
+                <version>${version.simple-glassfish-api}</version>
+            </dependency>
+            <dependency>
+                <groupId>jakarta.servlet</groupId>
+                <artifactId>jakarta.servlet-api</artifactId>
+                <version>6.0.0</version>
+            </dependency>
             <dependency>
                 <groupId>org.eclipse.parsson</groupId>
                 <artifactId>parsson</artifactId>

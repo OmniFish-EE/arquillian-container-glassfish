@@ -16,10 +16,12 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.glassfish.embeddable.BootstrapProperties;
 import org.glassfish.embeddable.CommandResult;
@@ -36,9 +38,10 @@ import static java.lang.System.Logger.Level.WARNING;
 /**
  * GlassFish Embedded in the JVM that asks for it, through GlassFish's
  * embeddable API, as the {@code glassfish-embedded} Arquillian Container runs
- * it: in a test JVM, from its class path, or in Maven, from a class loader
- * over the staged JAR or static shell. It starts on the given ports and
- * instance root, deploys and undeploys while it runs, and runs commands.
+ * it: from the test class path, for that container, or from a class loader
+ * over the staged JAR or static shell, for the pool's test JVMs and Maven.
+ * It starts on the given ports and instance root, deploys and undeploys
+ * while it runs, and runs commands.
  *
  * <p>Closing it stops GlassFish, disposes of it, and shuts its runtime down,
  * so that the JVM can boot it again, as a test JVM that Failsafe reuses
@@ -50,15 +53,24 @@ import static java.lang.System.Logger.Level.WARNING;
  * <p>The JVM keeps one runtime per copy of GlassFish's API, so it hosts one
  * GlassFish at a time.
  *
- * <p>A JVM whose class path doesn't have GlassFish, as Maven's, loads it with
- * {@link #classLoader}.
+ * <p>The pool's test JVMs and Maven load GlassFish with {@link #classLoader},
+ * so it shares nothing with them but the JDK and its embeddable API.
  */
 public final class HostedGlassFish implements AutoCloseable {
 
     private static final Logger LOG = System.getLogger(HostedGlassFish.class.getName());
 
-    /** GlassFish's embeddable API, which this class calls, and so shares with the GlassFish it hosts. */
-    private static final String API_PACKAGE = "org.glassfish.embeddable.";
+    /**
+     * The packages of GlassFish's embeddable API that this class calls, and
+     * so shares with the GlassFish it hosts: the API itself, and the
+     * {@code RuntimeBuilder} that {@code GlassFishRuntime} looks up. Not
+     * their subpackages, such as {@code org.glassfish.embeddable.web}, whose
+     * types extend GlassFish's own, such as the Servlet API's.
+     */
+    private static final Set<String> API_PACKAGES = Set.of("org.glassfish.embeddable", "org.glassfish.embeddable.spi");
+
+    /** How long {@link Settings#of} gives GlassFish's listeners to answer after its start. */
+    static final Duration LISTENER_TIMEOUT = Duration.ofSeconds(30);
 
     /** The GlassFish this copy of the class hosts, as GlassFish's runtime takes one at a time. */
     private static HostedGlassFish running;
@@ -86,6 +98,7 @@ public final class HostedGlassFish implements AutoCloseable {
         private boolean configReadOnly = true;
         private int httpPort;
         private int httpsPort;
+        private Duration listenerTimeout;
         private final Map<String, String> systemProperties = new LinkedHashMap<>();
 
         /** The install root, for an install's static shell that doesn't find it itself. */
@@ -124,6 +137,19 @@ public final class HostedGlassFish implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Make the start wait up to {@code timeout} for the HTTP and HTTPS
+         * ports that are set to accept connections, and fail when one doesn't.
+         * GlassFish says it started also when a listener failed: it logs the
+         * failure, and shuts itself down while its start returns. It's a
+         * reachability check only: what answers is GlassFish when nothing
+         * answered before the start, which the caller checks. None by default.
+         */
+        public Settings awaitListeners(Duration timeout) {
+            this.listenerTimeout = timeout;
+            return this;
+        }
+
         /** A system property of the JVM while GlassFish runs. */
         public Settings systemProperty(String key, String value) {
             systemProperties.put(key, value);
@@ -159,11 +185,13 @@ public final class HostedGlassFish implements AutoCloseable {
          * domain directory, HTTP, and HTTPS except for the JAR, which has no
          * server key, the RMI registry's port when the IIOP and JMS ports
          * move, and for the JAR, the truststore copy in the working directory.
+         * The start waits {@link #LISTENER_TIMEOUT} for HTTP and HTTPS.
          */
         public static Settings of(EmbeddedGlassFish glassfish, EmbeddedWorkDir workDir, EmbeddedPorts ports) {
             Settings settings = new Settings()
                     .instanceRoot(workDir.domainDir())
-                    .httpPort(ports.http());
+                    .httpPort(ports.http())
+                    .awaitListeners(LISTENER_TIMEOUT);
             if (!glassfish.isJar()) {
                 settings.httpsPort(ports.https());
             }
@@ -180,12 +208,14 @@ public final class HostedGlassFish implements AutoCloseable {
 
     /**
      * A class loader over {@code classPath}, as {@link EmbeddedGlassFish#classPath}
-     * gives it, for a JVM whose own class path doesn't have GlassFish, as
-     * Maven's. Its parent is the platform class loader, so GlassFish and its
-     * applications see neither Maven's libraries nor a plugin's, except for
-     * GlassFish's embeddable API, which it takes from this class's own class
-     * loader, so this class calls the API directly. Closing it, after the
-     * GlassFish it loaded has closed, lets go of its JARs, as Windows needs.
+     * gives it, for a JVM whose own classes GlassFish mustn't see, as a test
+     * JVM's or Maven's. Its parent is the platform class loader, so GlassFish
+     * and its applications see neither the tests' libraries nor Maven's or a
+     * plugin's, except for GlassFish's embeddable API, the classes of
+     * {@link #API_PACKAGES}, which it takes from this class's own class loader
+     * when that has them, so this class calls the API directly. Closing it,
+     * after the GlassFish it loaded has closed, lets go of its JARs, as
+     * Windows needs.
      */
     public static URLClassLoader classLoader(List<Path> classPath) throws IOException {
         URL[] urls = new URL[classPath.size()];
@@ -195,7 +225,7 @@ public final class HostedGlassFish implements AutoCloseable {
         return new URLClassLoader("glassfish-embedded", urls, new EmbeddableApi(HostedGlassFish.class.getClassLoader()));
     }
 
-    /** The platform class loader, and GlassFish's embeddable API from {@code api}. */
+    /** The platform class loader, and the classes of {@link #API_PACKAGES} from {@code api}. */
     private static final class EmbeddableApi extends ClassLoader {
 
         private final ClassLoader api;
@@ -207,7 +237,8 @@ public final class HostedGlassFish implements AutoCloseable {
 
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if (name.startsWith(API_PACKAGE)) {
+            int dot = name.lastIndexOf('.');
+            if (dot > 0 && API_PACKAGES.contains(name.substring(0, dot))) {
                 return api.loadClass(name);
             }
             throw new ClassNotFoundException(name);
@@ -216,11 +247,13 @@ public final class HostedGlassFish implements AutoCloseable {
 
     /**
      * Boot GlassFish from {@code loader}, which has its classes, with
-     * {@code settings}, and start it. When it doesn't start, what did is
-     * shut down and the JVM restored.
+     * {@code settings}, and start it. When it doesn't start, whatever it
+     * throws, what did is shut down and the JVM restored; an {@link Error}
+     * comes out as it is.
      *
-     * @throws IOException if it doesn't start, or the JVM hosts a
-     *         GlassFish already
+     * @throws IOException if it doesn't start, a listener of
+     *         {@link Settings#awaitListeners} doesn't answer, or the JVM
+     *         hosts a GlassFish already
      */
     public static HostedGlassFish start(ClassLoader loader, Settings settings) throws IOException {
         synchronized (HostedGlassFish.class) {
@@ -229,12 +262,14 @@ public final class HostedGlassFish implements AutoCloseable {
             }
 
             JvmSnapshot snapshot = JvmSnapshot.take();
-            settings.systemProperties.forEach(System::setProperty);
             Thread thread = Thread.currentThread();
             ClassLoader previous = thread.getContextClassLoader();
-            thread.setContextClassLoader(loader);
             GlassFishRuntime runtime = null;
+            boolean started = false;
+            Throwable failure = null;
             try {
+                settings.systemProperties.forEach(System::setProperty);
+                thread.setContextClassLoader(loader);
                 BootstrapProperties bootstrap = new BootstrapProperties();
                 if (settings.installRoot != null) {
                     bootstrap.setInstallRoot(settings.installRoot.toString());
@@ -256,19 +291,96 @@ public final class HostedGlassFish implements AutoCloseable {
                 }
                 GlassFish glassfish = runtime.newGlassFish(properties);
                 glassfish.start();
+                awaitListeners(glassfish, settings);
                 running = new HostedGlassFish(loader, runtime, glassfish, snapshot);
+                started = true;
                 return running;
             } catch (GlassFishException | RuntimeException e) {
-                if (runtime != null) {
-                    shutDown(runtime);
-                }
-                snapshot.restore();
-                throw new IOException("GlassFish Embedded didn't start: " + e.getMessage(), e);
+                IOException didntStart = new IOException("GlassFish Embedded didn't start: " + e.getMessage(), e);
+                failure = didntStart;
+                throw didntStart;
+            } catch (IOException | Error e) {
+                failure = e;
+                throw e;
             } finally {
+                if (!started) {
+                    rollBack(runtime, snapshot, loader, failure);
+                }
                 thread.setContextClassLoader(previous);
             }
         }
     }
+
+    /**
+     * Shut down what started, and restore the JVM, each step whatever the one
+     * before throws. What a step throws is added to {@code failure}, which
+     * the start throws, so it stays what the caller sees.
+     */
+    private static void rollBack(GlassFishRuntime runtime, JvmSnapshot snapshot, ClassLoader loader,
+            Throwable failure) {
+        if (runtime != null) {
+            try {
+                runtime.shutdown();
+            } catch (Throwable e) {
+                suppress(failure, e);
+            }
+        }
+        try {
+            snapshot.restore(loader);
+        } catch (Throwable e) {
+            suppress(failure, e);
+        }
+    }
+
+    private static void suppress(Throwable failure, Throwable e) {
+        if (failure != null && failure != e) {
+            failure.addSuppressed(e);
+        } else {
+            LOG.log(DEBUG, "Rolling GlassFish Embedded's start back: " + e);
+        }
+    }
+
+    /**
+     * Fail unless {@code glassfish} says it started, and each port of
+     * {@link Settings#awaitListeners} accepts a connection before one
+     * deadline.
+     */
+    private static void awaitListeners(GlassFish glassfish, Settings settings) throws GlassFishException, IOException {
+        if (settings.listenerTimeout == null) {
+            return;
+        }
+
+        if (glassfish.getStatus() != GlassFish.Status.STARTED) {
+            throw new IOException("GlassFish Embedded is " + glassfish.getStatus() + " after its start");
+        }
+        long deadline = System.nanoTime() + settings.listenerTimeout.toNanos();
+        awaitListener(settings.httpPort, "HTTP", settings, deadline);
+        awaitListener(settings.httpsPort, "HTTPS", settings, deadline);
+    }
+
+    private static void awaitListener(int port, String name, Settings settings, long deadline) throws IOException {
+        if (port <= 0) {
+            return;
+        }
+
+        while (!EmbeddedPorts.answers(port)) {
+            if (System.nanoTime() - deadline >= 0) {
+                throw new IOException("GlassFish Embedded says it started, but nothing accepts connections on its "
+                        + name + " port " + port + " after " + settings.listenerTimeout.toSeconds() + " seconds. When "
+                        + "a startup service failed, GlassFish logged why above, as NCLS-CORE-00019, \"Shutting down "
+                        + "server due to startup exception\".");
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while waiting for GlassFish Embedded's " + name + " port " + port,
+                        e);
+            }
+        }
+    }
+
+
 
     /**
      * The listener that gets the HTTPS port, with {@code secure}, or else the
@@ -414,19 +526,22 @@ public final class HostedGlassFish implements AutoCloseable {
                 // Each step on its own, as GlassFish's own shutdown hook may have taken some meanwhile.
                 try {
                     glassfish.stop();
-                } catch (GlassFishException | RuntimeException e) {
+                } catch (GlassFishException | RuntimeException | LinkageError e) {
                     LOG.log(DEBUG, "Stopping GlassFish Embedded: " + e.getMessage());
                 }
                 try {
                     glassfish.dispose();
-                } catch (GlassFishException | RuntimeException e) {
+                } catch (GlassFishException | RuntimeException | LinkageError e) {
                     LOG.log(DEBUG, "Disposing of GlassFish Embedded: " + e.getMessage());
                 }
                 shutDown(runtime);
             } finally {
                 Thread.currentThread().setContextClassLoader(previous);
-                snapshot.restore();
-                running = null;
+                try {
+                    snapshot.restore(loader);
+                } finally {
+                    running = null;
+                }
             }
         }
     }
@@ -434,7 +549,7 @@ public final class HostedGlassFish implements AutoCloseable {
     private static void shutDown(GlassFishRuntime runtime) {
         try {
             runtime.shutdown();
-        } catch (GlassFishException | RuntimeException e) {
+        } catch (GlassFishException | RuntimeException | LinkageError e) {
             LOG.log(DEBUG, "Shutting GlassFish Embedded's runtime down: " + e.getMessage());
         }
     }

@@ -57,11 +57,28 @@
             <version>${container.version}</version>
             <scope>test</scope>
         </dependency>
-        <!-- For compiling; the extension leaves it off the test class path, where GlassFish has its own. -->
+        <!-- For compiling; GlassFish runs with its own, in a class loader of its own. -->
         <dependency>
             <groupId>jakarta.platform</groupId>
             <artifactId>jakarta.jakartaee-api</artifactId>
             <scope>provided</scope>
+        </dependency>
+        <!--
+            Client libraries GlassFish's would clash with on a shared class path: REST, JSON
+            and WebSocket clients, with Grizzly 4.0.2 through Tyrus, as the Security TCK's
+            tests have them, and YAML, which GlassFish doesn't carry.
+        -->
+        <dependency>
+            <groupId>ee.omnifish.arquillian</groupId>
+            <artifactId>glassfish-client-ee11</artifactId>
+            <version>${container.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <artifactId>jackson-dataformat-yaml</artifactId>
+            <version>2.19.1</version>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.jboss.arquillian.junit5</groupId>
@@ -89,9 +106,9 @@
         <plugins>
             <!--
                 <embeddedMode>in-process</embeddedMode>: each test JVM hosts GlassFish
-                Embedded itself, on its slot's ports. up stages the JAR under target/dist,
-                and describes it in target/pool. The extension puts GlassFish on failsafe's
-                class path, with its module options.
+                Embedded itself, on its slot's ports, in a class loader of its own. up stages
+                the JAR under target/dist, and describes it in target/pool. The extension gives
+                failsafe GlassFish's module options.
             -->
             <plugin>
                 <groupId>ee.omnifish.arquillian</groupId>

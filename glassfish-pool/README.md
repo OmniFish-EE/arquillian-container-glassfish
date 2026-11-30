@@ -55,11 +55,12 @@ the slot's ports; the `undeploy` ends that child. A slot runs one child at
 a time. See [Running tests on GlassFish Embedded](../glassfish-pool-maven-plugin/README.md#running-tests-on-glassfish-embedded).
 
 With the plugin's `<embeddedMode>in-process</embeddedMode>`, the test JVM
-hosts GlassFish Embedded itself instead: it boots GlassFish from its own
-class path, on the leased slot's ports, when the container starts, deploys
-to it and undeploys from it while it runs, and shuts it down when the
-container stops. The plugin's extension puts GlassFish on failsafe's class
-path, with its module options. See [GlassFish Embedded in the test JVM](../glassfish-pool-maven-plugin/README.md#glassfish-embedded-in-the-test-jvm).
+hosts GlassFish Embedded itself instead: it boots GlassFish from the stage
+directory, with a class loader of its own, on the leased slot's ports, when
+the container starts, deploys to it and undeploys from it while it runs,
+and shuts it down when the container stops. The tests share nothing with it
+but the JDK and GlassFish's embeddable API, which comes with this container.
+The plugin's extension gives failsafe GlassFish's module options. See [GlassFish Embedded in the test JVM](../glassfish-pool-maven-plugin/README.md#glassfish-embedded-in-the-test-jvm).
 
 ```
 poolDir/
