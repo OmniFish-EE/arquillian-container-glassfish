@@ -60,10 +60,11 @@ class EmbeddedPortsTest {
 
     /**
      * A probe whose own socket got the port it probes connects to itself, as
-     * on Windows, which hands out ephemeral ports in turn. That's no listener.
+     * on Windows, which hands out ephemeral ports in turn. That's no listener,
+     * and GlassFish can bind the port right afterwards.
      */
     @Test
-    void aSocketConnectedToItselfIsNoListener() throws IOException {
+    void aSocketConnectedToItselfIsNoListenerAndLeavesThePortFree() throws IOException {
         InetAddress loopback = InetAddress.getLoopbackAddress();
         int port;
         try (ServerSocket listener = new ServerSocket(0, 50, loopback)) {
@@ -71,7 +72,6 @@ class EmbeddedPortsTest {
         }
 
         try (Socket socket = new Socket()) {
-            socket.setReuseAddress(true);
             socket.bind(new InetSocketAddress(loopback, port));
             try {
                 socket.connect(new InetSocketAddress(loopback, port), 1000);
@@ -79,11 +79,19 @@ class EmbeddedPortsTest {
                 Assumptions.abort("This OS doesn't let a socket connect to itself: " + e.getMessage());
             }
 
-            assertThat(EmbeddedPorts.connectedToItself(socket), is(true));
+            assertThat(EmbeddedPorts.reachedListener(socket), is(false));
         }
+        try (ServerSocket glassfish = new ServerSocket(port, 50, loopback)) {
+            assertThat(glassfish.getLocalPort(), is(port));
+        }
+    }
+
+    @Test
+    void aListenerIsReached() throws IOException {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
         try (ServerSocket listener = new ServerSocket(0, 50, loopback);
              Socket socket = new Socket(loopback, listener.getLocalPort())) {
-            assertThat(EmbeddedPorts.connectedToItself(socket), is(false));
+            assertThat(EmbeddedPorts.reachedListener(socket), is(true));
         }
     }
 

@@ -145,9 +145,8 @@ final class HostedRun implements AutoCloseable {
                 URLClassLoader opened = loader;
                 EmbeddedProcesses.Host recorded = host;
                 EmbeddedWorkDir made = workDir;
+                // In the ending's order: GlassFish, its class loader, the host record, then the work dir.
                 undo(failure, booted == null ? null : booted::close);
-                undo(failure, recorded == null ? null : recorded::close);
-                undo(failure, made == null ? null : made::close);
                 undo(failure, opened == null ? null : () -> {
                     try {
                         opened.close();
@@ -155,6 +154,8 @@ final class HostedRun implements AutoCloseable {
                         throw new UncheckedIOException(e);
                     }
                 });
+                undo(failure, recorded == null ? null : recorded::close);
+                undo(failure, made == null ? null : made::close);
             }
         }
     }

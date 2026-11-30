@@ -39,7 +39,8 @@ class GlassFishPoolDeployableContainerTest {
         Path stage = Files.createDirectories(tmp.resolve("dist"));
         EmbeddedPool.write(pool, EmbeddedGlassFish.jar(stage, FakeEmbedded.failingJar(tmp.resolve("failing")), null,
                 null), "embedded", EmbeddedPool.IN_PROCESS);
-        System.setProperty(PoolConfig.SYS_ADMIN_BASE, String.valueOf(freePort()));
+        // Slot 1's HTTP port, the one the start checks, follows the admin base.
+        System.setProperty(PoolConfig.SYS_ADMIN_BASE, String.valueOf(freePort() - 1));
     }
 
     @AfterEach

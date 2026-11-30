@@ -58,6 +58,12 @@ public final class PoolBootstrap {
     /** How long {@code down} waits for the runs that host GlassFish in their own JVM to stop. */
     private static final Duration HOSTED_RUN_STOP_TIMEOUT = Duration.ofMinutes(2);
 
+    /**
+     * How long the stop after a build waits for a run of this JVM, from
+     * another class loader's copy of the pool, to hand its slot back.
+     */
+    private static final Duration OWN_RUN_HAND_BACK_TIMEOUT = Duration.ofSeconds(30);
+
     // ANSI colors used for the [LIVE] tag — mirrors ProgressListener's [RUNNING]/[FAILED] styling.
     private static final String WHITE = "[37m";
     private static final String BOLD_GREEN = "[1;32m";
@@ -649,12 +655,17 @@ public final class PoolBootstrap {
      * with this stop on Ctrl+C, nor a test JVM's lease keeps a slot running:
      * on Ctrl+C, the build's own test JVMs may still hold theirs. This stop
      * shares the mark of a run of this JVM, so the slot stays marked until
-     * it's stopped, also when that run hands it back first.
+     * it's stopped, also when that run hands it back first. A run of this
+     * JVM from another class loader's copy of the pool, as the command-line
+     * run has beside the build extension, gets up to
+     * {@link #OWN_RUN_HAND_BACK_TIMEOUT} to hand its slot back, after which
+     * this stop holds the mark itself; past that, the slot is stopped
+     * unmarked.
      */
     private static boolean holdRunMark(Path poolDir, int slot, List<PoolLocks.Held> runMarks) {
         PoolLocks.Held runMark;
         try {
-            runMark = PoolLocks.tryLockUnlessHeldElsewhere(PoolPaths.runLockFile(poolDir, slot));
+            runMark = PoolLocks.tryLockUnlessHeldElsewhere(PoolPaths.runLockFile(poolDir, slot), OWN_RUN_HAND_BACK_TIMEOUT);
         } catch (IOException e) {
             // Can't be locked, so it can't be a run's mark either.
             return true;

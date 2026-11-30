@@ -117,7 +117,7 @@ public final class EmbeddedPorts {
         for (InetAddress address : addresses) {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(address, port), 1000);
-                if (!connectedToItself(socket)) {
+                if (reachedListener(socket)) {
                     return true;
                 }
             } catch (IOException e) {
@@ -128,12 +128,20 @@ public final class EmbeddedPorts {
     }
 
     /**
-     * Whether {@code socket} connected to itself, as Linux and Windows let a
-     * socket do whose local port the OS picked equal to the one it connects
-     * to: there's no listener then. Package-private for unit tests.
+     * Whether {@code socket}, just connected, reached a listener, rather than
+     * itself, as Linux and Windows let a socket do whose local port the OS
+     * picked equal to the one it connects to. Such a socket is reset as it
+     * closes: closed as usual, it would leave the port in {@code TIME_WAIT},
+     * which on Linux keeps a listener from binding it. Package-private for
+     * unit tests.
      */
-    static boolean connectedToItself(Socket socket) {
-        return socket.getLocalSocketAddress().equals(socket.getRemoteSocketAddress());
+    static boolean reachedListener(Socket socket) throws IOException {
+        if (!socket.getLocalSocketAddress().equals(socket.getRemoteSocketAddress())) {
+            return true;
+        }
+
+        socket.setSoLinger(true, 0);
+        return false;
     }
 
     /** The ports a child opens when it starts: HTTP, and unless it runs the {@code jar}, HTTPS. */

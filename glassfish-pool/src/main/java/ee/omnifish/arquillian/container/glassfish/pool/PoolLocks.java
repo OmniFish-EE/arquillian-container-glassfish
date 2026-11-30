@@ -16,6 +16,7 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -60,6 +61,9 @@ final class PoolLocks {
     interface Section<T> {
         T run() throws IOException;
     }
+
+    /** How often {@link #tryLockUnlessHeldElsewhere} tries again while this JVM holds the lock elsewhere. */
+    private static final long RETRY_MILLIS = 50;
 
     private static final Object LOCK = new Object();
 
@@ -110,30 +114,46 @@ final class PoolLocks {
      * needed. Returns {@code null} when another JVM holds it. When this
      * registry holds it already, the result shares that lock, which stays
      * held until both have been closed, in either order. When this JVM holds
-     * it outside the registry, or the file's directory is gone, the result
-     * holds nothing, and closing it releases nothing.
+     * it outside the registry, as another class loader's copy of this class
+     * does, this waits up to {@code wait} for that lock to go, trying again
+     * now and then, and holds it once it can. After {@code wait}, or when the
+     * file's directory is gone, the result holds nothing, and closing it
+     * releases nothing.
      */
-    static Held tryLockUnlessHeldElsewhere(Path lockFile) throws IOException {
+    static Held tryLockUnlessHeldElsewhere(Path lockFile, Duration wait) throws IOException {
         Path key = key(lockFile);
-        synchronized (LOCK) {
-            Channel kept = CHANNELS.get(key);
-            if (kept != null) {
-                if (kept.lock == null) {
-                    // After an overlap: held by this JVM outside the registry.
-                    return Held.nothing();
-                }
-                kept.holders++;
-                return new Held(key);
-            }
-            try {
-                if (lock(key, true)) {
+        long deadline = System.nanoTime() + wait.toNanos();
+        while (true) {
+            synchronized (LOCK) {
+                Channel kept = CHANNELS.get(key);
+                if (kept != null && kept.lock != null) {
+                    kept.holders++;
                     return new Held(key);
                 }
-            } catch (NoSuchFileException e) {
+                try {
+                    // A channel kept after an overlap tries again: whoever held the lock may have let go since.
+                    if (lock(key, true)) {
+                        return new Held(key);
+                    }
+                } catch (NoSuchFileException e) {
+                    return Held.nothing();
+                }
+                if (!CHANNELS.containsKey(key)) {
+                    // Another JVM's lock, whose channel lock() let go.
+                    return null;
+                }
+            }
+
+            // Held in this JVM outside the registry. Waiting outside LOCK, so this copy's holders can let go.
+            if (System.nanoTime() - deadline >= 0) {
                 return Held.nothing();
             }
-            // An overlap keeps its channel; another JVM's lock doesn't.
-            return CHANNELS.containsKey(key) ? Held.nothing() : null;
+            try {
+                Thread.sleep(RETRY_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Held.nothing();
+            }
         }
     }
 
