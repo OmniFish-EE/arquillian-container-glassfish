@@ -157,7 +157,7 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
         try {
             SlotPorts ports = handle.ports();
             if (ports.isEmbedded()) {
-                startEmbedded(poolDir, ports, shared ? slotGroup : null);
+                startEmbedded(poolDir, ports, shared ? slotGroup : null, leaser);
                 return;
             }
             configuration.setAdminHost("localhost");
@@ -189,8 +189,11 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
     /**
      * Deploy to the leased slot for GlassFish Embedded: a child per
      * deployment, on its ports, from the GlassFish the pool directory names.
+     * An archive deployed while another one's child runs there gets a slot
+     * of its own, from {@code leaser}.
      */
-    private void startEmbedded(Path poolDir, SlotPorts ports, String slotGroup) throws LifecycleException {
+    private void startEmbedded(Path poolDir, SlotPorts ports, String slotGroup, SlotLeaser leaser)
+            throws LifecycleException {
         EmbeddedGlassFish glassfish;
         boolean inProcess;
         try {
@@ -216,7 +219,7 @@ public class GlassFishPoolDeployableContainer implements DeployableContainer<Gla
                 + (inProcess ? ", in this test JVM" : "") + (slotGroup != null ? " [shared group: " + slotGroup + "]"
                 : ""));
         if (!inProcess) {
-            embedded = new EmbeddedSlotDeployer(handle.lease(), glassfish, poolConfig, configuration);
+            embedded = new EmbeddedSlotDeployer(handle.lease(), leaser, glassfish, poolConfig, configuration);
             return;
         }
 

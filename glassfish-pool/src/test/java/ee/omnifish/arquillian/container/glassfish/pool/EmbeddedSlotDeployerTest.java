@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -47,27 +48,195 @@ class EmbeddedSlotDeployerTest {
     Path tmp;
 
     private Path stage;
+    private Path pool;
+    private int basePort;
+    private EmbeddedGlassFish glassfish;
+    private PoolConfig config;
+    private SlotLeaser leaser;
     private SlotLease lease;
     private EmbeddedSlotDeployer deployer;
 
+    /** A pool of one Embedded slot, which grows when a deployment needs another, and the container's lease of it. */
     @BeforeEach
     void leaseSlot() throws Exception {
         stage = Files.createDirectories(tmp.resolve("dist"));
-        Path slotDir = Files.createDirectories(tmp.resolve("pool/slot-1"));
-        SlotPorts ports = SlotPorts.embedded(freePort(), freePort(), 0, freePort(), freePort(), freePort(), freePort(),
-                freePort());
-        lease = new SlotLease(1, ports, PoolLocks.tryLock(slotDir.resolve("lock")), null, slotDir);
-        PoolConfig config = new PoolConfig(tmp.resolve("pool"), null, 0, freePort(), PoolConfig.DEFAULT_PORT_STRIDE,
-                SlotSetup.NONE, false, false, true);
-        deployer = new EmbeddedSlotDeployer(lease,
-                EmbeddedGlassFish.jar(stage, FakeEmbedded.jar(tmp.resolve("fake")), null, null), config,
-                new GlassFishPoolConfiguration());
+        glassfish = EmbeddedGlassFish.jar(stage, FakeEmbedded.jar(tmp.resolve("fake")), null, null);
+        pool = tmp.resolve("pool");
+        EmbeddedPool.write(pool, glassfish, "embedded");
+        basePort = freePort();
+        config = config(1);
+        PoolBootstrap.up(config);
+        leaser = new SlotLeaser(config, 30);
+        lease = leaser.lease();
+        deployer = new EmbeddedSlotDeployer(lease, leaser, glassfish, config, new GlassFishPoolConfiguration());
     }
 
     @AfterEach
     void releaseSlot() {
         deployer.close();
         lease.close();
+    }
+
+    /**
+     * Two archives of a test run at once: the second gets a slot of its own,
+     * the pool growing for it, with its own port and log, and the test JVM's
+     * slot stays the container's.
+     */
+    @Test
+    void aSecondArchiveRunsOnASlotOfItsOwn() throws Exception {
+        ProtocolMetaData first = deployer.deploy(war("first.war"));
+        ProtocolMetaData second = deployer.deploy(war("second.war"));
+
+        assertThat(port(first), equalTo(lease.ports().httpPort()));
+        assertThat(port(second), equalTo(config.httpPort(2)));
+        assertThat(serving(1), hasSize(1));
+        assertThat(serving(2), hasSize(1));
+        assertThat(Files.readString(slotDir(1).resolve(EmbeddedSlotDeployer.LOG_FILE)), containsString("[name=first"));
+        assertThat(Files.readString(slotDir(2).resolve(EmbeddedSlotDeployer.LOG_FILE)), containsString("[name=second"));
+        assertThat(System.getProperty("gf.pool.slot"), equalTo("1"));
+    }
+
+    /** A free slot is taken before the pool grows. */
+    @Test
+    void aSecondArchiveTakesAFreeSlot() throws Exception {
+        PoolBootstrap.up(config(2));
+
+        deployer.deploy(war("first.war"));
+        ProtocolMetaData second = deployer.deploy(war("second.war"));
+
+        assertThat(port(second), equalTo(config.httpPort(2)));
+        assertThat(Files.exists(slotDir(3)), is(false));
+        assertThat(System.getProperty("gf.pool.slot"), equalTo("1"));
+    }
+
+    /** Its undeploy hands the second archive's slot back at once, while the first archive runs on. */
+    @Test
+    void theSecondArchivesUndeployHandsItsSlotBack() throws Exception {
+        WebArchive second = war("second.war");
+        deployer.deploy(war("first.war"));
+        deployer.deploy(second);
+        ProcessHandle secondChild = serving(2).get(0);
+
+        deployer.undeploy(second);
+
+        assertThat(secondChild.isAlive(), is(false));
+        assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
+        assertThat(serving(1), hasSize(1));
+    }
+
+    /** Once the first archive is undeployed, a third takes the container's slot, while the second runs on. */
+    @Test
+    void aThirdArchiveTakesTheContainersSlotOnceItsFree() throws Exception {
+        WebArchive first = war("first.war");
+        deployer.deploy(first);
+        deployer.deploy(war("second.war"));
+        ProcessHandle secondChild = serving(2).get(0);
+
+        deployer.undeploy(first);
+        WebArchive third = war("third.war");
+        ProtocolMetaData thirdsMetaData = deployer.deploy(third);
+
+        assertThat(port(thirdsMetaData), equalTo(lease.ports().httpPort()));
+        assertThat(lease.child(), equalTo(third.getId()));
+        assertThat(secondChild.isAlive(), is(true));
+    }
+
+    /**
+     * A deployment that fails on a slot of its own leaves the first archive
+     * running, and nothing of its own: no child, no work directory, and the
+     * slot free. The undeploy Arquillian calls after the failure ends nothing.
+     */
+    @Test
+    void aFailedStartOnASlotOfItsOwnHandsTheSlotBack() throws Exception {
+        WebArchive broken = war("broken.war");
+        deployer.deploy(war("first.war"));
+
+        assertThrows(DeploymentException.class, () -> deployer.deploy(broken));
+
+        assertThat(serving(1), hasSize(1));
+        assertThat(serving(2), hasSize(0));
+        assertThat(workDirs(2), hasSize(0));
+        assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
+        deployer.undeploy(broken);
+        assertThat(serving(1), hasSize(1));
+    }
+
+    /**
+     * A deployment that fails before its child starts, as when something
+     * answers on its slot's port, hands that slot back too, and says which
+     * port, on which slot.
+     */
+    @Test
+    void aDeploymentThatFailsBeforeItsChildStartsHandsItsSlotBack() throws Exception {
+        deployer.deploy(war("first.war"));
+
+        try (ServerSocket taken = new ServerSocket(config.httpPort(2), 50, InetAddress.getLoopbackAddress())) {
+            DeploymentException failed = assertThrows(DeploymentException.class,
+                    () -> deployer.deploy(war("second.war")));
+
+            assertThat(failed.getMessage(), containsString("Something already answers on port "
+                    + config.httpPort(2) + " of pool slot 2"));
+        }
+        assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
+        assertThat(serving(1), hasSize(1));
+    }
+
+    /** An archive deployed again while it runs fails, and leaves its child, and its slot, as they are. */
+    @Test
+    void anArchiveThatRunsDoesntDeployAgain() throws Exception {
+        WebArchive first = war("first.war");
+        deployer.deploy(first);
+        ProcessHandle child = serving(1).get(0);
+
+        DeploymentException again = assertThrows(DeploymentException.class, () -> deployer.deploy(first));
+
+        assertThat(again.getMessage(), containsString("runs already on GlassFish Embedded, on pool slot 1"));
+        assertThat(child.isAlive(), is(true));
+        assertThat(lease.child(), equalTo(first.getId()));
+        assertThat(Files.exists(slotDir(2)), is(false));
+        deployer.undeploy(first);
+        assertThat(child.isAlive(), is(false));
+    }
+
+    /** As when the container stops without undeploying: every child ends, and every slot leased for one goes back. */
+    @Test
+    void closeEndsEveryChildAndHandsTheirSlotsBack() throws Exception {
+        deployer.deploy(war("first.war"));
+        deployer.deploy(war("second.war"));
+        ProcessHandle first = serving(1).get(0);
+        ProcessHandle second = serving(2).get(0);
+
+        deployer.close();
+
+        assertThat(first.isAlive(), is(false));
+        assertThat(second.isAlive(), is(false));
+        assertThat(lease.child(), nullValue());
+        assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
+    }
+
+    /**
+     * Containers that share the slot through {@code slotGroup}: an archive of
+     * the second gets a slot of its own while the first's runs, and closing
+     * the first leaves it running.
+     */
+    @Test
+    void containersThatShareTheSlotEachEndTheirOwnChildren() throws Exception {
+        EmbeddedSlotDeployer sibling = new EmbeddedSlotDeployer(lease, leaser, glassfish, config,
+                new GlassFishPoolConfiguration());
+        try {
+            deployer.deploy(war("first.war"));
+            ProtocolMetaData second = sibling.deploy(war("second.war"));
+            ProcessHandle first = serving(1).get(0);
+            ProcessHandle secondChild = serving(2).get(0);
+            assertThat(port(second), equalTo(config.httpPort(2)));
+
+            deployer.close();
+
+            assertThat(first.isAlive(), is(false));
+            assertThat(secondChild.isAlive(), is(true));
+        } finally {
+            sibling.close();
+        }
     }
 
     /** Its servlets come at the context root GlassFish gave it, as the Servlet protocol and the URLs need them. */
@@ -81,35 +250,6 @@ class EmbeddedSlotDeployerTest {
         assertThat(context.getServletByName("StandIn").getContextRoot(), equalTo("/shop"));
         assertThat(Files.readString(lease.slotDir().resolve(EmbeddedSlotDeployer.LOG_FILE)),
                 containsString("[name=shop"));
-    }
-
-    /**
-     * The slot runs one archive at a time. A second one's deployment fails
-     * before it disturbs the first's child, and the undeploy Arquillian calls
-     * after that failure ends nothing. Once the first is undeployed, the
-     * second deploys.
-     */
-    @Test
-    void aSecondArchiveIsRefusedWhileTheFirstsChildRuns() throws Exception {
-        WebArchive first = war("first.war");
-        WebArchive second = war("second.war");
-        deployer.deploy(first);
-        List<ProcessHandle> running = EmbeddedProcesses.serving(stage, lease.slotDir());
-        assertThat(running, hasSize(1));
-        ProcessHandle firstChild = running.get(0);
-
-        DeploymentException refused = assertThrows(DeploymentException.class, () -> deployer.deploy(second));
-        assertThat(refused.getMessage(), containsString("runs another archive"));
-        assertThat(firstChild.isAlive(), is(true));
-
-        deployer.undeploy(second);
-        assertThat(firstChild.isAlive(), is(true));
-
-        deployer.undeploy(first);
-        assertThat(firstChild.isAlive(), is(false));
-        ProtocolMetaData metaData = deployer.deploy(second);
-        assertThat(metaData.getContexts(HTTPContext.class).iterator().next().getServletByName("StandIn")
-                .getContextRoot(), equalTo("/second"));
     }
 
     /** No undeploy may follow, so the failed start ends its child, and the slot takes the next archive. */
@@ -174,6 +314,32 @@ class EmbeddedSlotDeployerTest {
         assertThat(context.getServletByName("BetaServlet").getContextRoot(), equalTo("/beta-root"));
         assertThat(context.getServlets().stream().map(Servlet::getName).collect(Collectors.toList()),
                 containsInAnyOrder("AlphaServlet", "ArquillianServletRunnerEE9", "BetaServlet"));
+    }
+
+    private PoolConfig config(int size) {
+        return new PoolConfig(pool, null, size, basePort, PoolConfig.DEFAULT_PORT_STRIDE, SlotSetup.NONE, false,
+                false, true);
+    }
+
+    private Path slotDir(int slot) {
+        return PoolPaths.slotDir(pool, slot);
+    }
+
+    /** The children the stage directory records as serving {@code slot}. */
+    private List<ProcessHandle> serving(int slot) {
+        return EmbeddedProcesses.serving(stage, slotDir(slot));
+    }
+
+    /** The working directories the children of {@code slot} left. */
+    private List<Path> workDirs(int slot) throws IOException {
+        try (Stream<Path> entries = Files.list(slotDir(slot))) {
+            return entries.filter(entry -> entry.getFileName().toString().startsWith("run-"))
+                    .collect(Collectors.toList());
+        }
+    }
+
+    private static int port(ProtocolMetaData metaData) {
+        return metaData.getContexts(HTTPContext.class).iterator().next().getPort();
     }
 
     private static WebArchive war(String name) {

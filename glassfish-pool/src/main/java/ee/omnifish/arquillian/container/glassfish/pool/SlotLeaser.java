@@ -100,7 +100,22 @@ public final class SlotLeaser {
         return lease(true);
     }
 
+    /**
+     * Lease another slot for an archive of a test, while the test JVM's own
+     * slot runs another archive's GlassFish Embedded child: as {@link #lease},
+     * but {@code gf.pool.slot} keeps naming the test JVM's own slot.
+     */
+    SlotLease leaseForDeployment() throws IOException, InterruptedException {
+        return acquire(false);
+    }
+
     private SlotLease lease(boolean forRun) throws IOException, InterruptedException {
+        SlotLease lease = acquire(forRun);
+        publishSlotProperty(lease.slotIndex());
+        return lease;
+    }
+
+    private SlotLease acquire(boolean forRun) throws IOException, InterruptedException {
         Path poolDir = config.poolDir();
         if (!Files.isDirectory(poolDir)) {
             throw new IllegalStateException(
@@ -204,7 +219,6 @@ public final class SlotLeaser {
                 lock.close();
                 return null;
             }
-            publishSlotProperty(slot);
             LOG.fine(() -> "Leased slot " + slot + (ports.isEmbedded() ? " (Embedded)" : " (adminPort="
                     + ports.adminPort() + ")"));
             return new SlotLease(slot, ports, lock, runLock, PoolPaths.slotDir(poolDir, slot));
@@ -277,7 +291,6 @@ public final class SlotLeaser {
         }
         try {
             SlotPorts ports = new PoolProvisioner(config).provisionClaimedSlot(claim.slot);
-            publishSlotProperty(claim.slot);
             return new SlotLease(claim.slot, ports, claim.lock, runLock, PoolPaths.slotDir(poolDir, claim.slot));
         } catch (CommandFailedException e) {
             // failOnCommandError: the command would fail on every new slot,
