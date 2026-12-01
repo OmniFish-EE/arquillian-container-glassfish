@@ -103,12 +103,12 @@ final class EmbeddedSlotDeployer {
         SlotLease lease = slotFor(archive);
         boolean own = lease != primary;
         int slot = lease.slotIndex();
-        Path exported = lease.slotDir().resolve(archive.getName());
         EmbeddedWorkDir workDir = null;
         ChildLog log = null;
         EmbeddedChild child = null;
         Deployed entry = null;
         try {
+            Path exported = lease.slotDir().resolve(archive.getName());
             EmbeddedPorts ports = ports(lease);
             requireFree(ports, slot);
             glassfish.requireMainClass();

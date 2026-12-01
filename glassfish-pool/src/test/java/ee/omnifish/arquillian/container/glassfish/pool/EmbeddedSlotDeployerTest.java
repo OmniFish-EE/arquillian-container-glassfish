@@ -8,19 +8,23 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -49,7 +53,6 @@ class EmbeddedSlotDeployerTest {
 
     private Path stage;
     private Path pool;
-    private int basePort;
     private EmbeddedGlassFish glassfish;
     private PoolConfig config;
     private SlotLeaser leaser;
@@ -63,8 +66,7 @@ class EmbeddedSlotDeployerTest {
         glassfish = EmbeddedGlassFish.jar(stage, FakeEmbedded.jar(tmp.resolve("fake")), null, null);
         pool = tmp.resolve("pool");
         EmbeddedPool.write(pool, glassfish, "embedded");
-        basePort = freePort();
-        config = config(1);
+        config = configWithFreeHttpPorts();
         PoolBootstrap.up(config);
         leaser = new SlotLeaser(config, 30);
         lease = leaser.lease();
@@ -99,7 +101,7 @@ class EmbeddedSlotDeployerTest {
     /** A free slot is taken before the pool grows. */
     @Test
     void aSecondArchiveTakesAFreeSlot() throws Exception {
-        PoolBootstrap.up(config(2));
+        PoolBootstrap.up(config(2, config.adminPortBase()));
 
         deployer.deploy(war("first.war"));
         ProtocolMetaData second = deployer.deploy(war("second.war"));
@@ -177,6 +179,18 @@ class EmbeddedSlotDeployerTest {
             assertThat(failed.getMessage(), containsString("Something already answers on port "
                     + config.httpPort(2) + " of pool slot 2"));
         }
+        assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
+        assertThat(serving(1), hasSize(1));
+    }
+
+    @Test
+    void anInvalidArchivePathHandsTheExtraSlotBack() throws Exception {
+        deployer.deploy(war("first.war"));
+        WebArchive invalid = war("invalid\0name.war");
+
+        DeploymentException failed = assertThrows(DeploymentException.class, () -> deployer.deploy(invalid));
+
+        assertThat(failed.getCause(), instanceOf(InvalidPathException.class));
         assertThat(ForeignJvm.canLock(PoolPaths.lockFile(pool, 2)), is(true));
         assertThat(serving(1), hasSize(1));
     }
@@ -316,7 +330,7 @@ class EmbeddedSlotDeployerTest {
                 containsInAnyOrder("AlphaServlet", "ArquillianServletRunnerEE9", "BetaServlet"));
     }
 
-    private PoolConfig config(int size) {
+    private PoolConfig config(int size, int basePort) {
         return new PoolConfig(pool, null, size, basePort, PoolConfig.DEFAULT_PORT_STRIDE, SlotSetup.NONE, false,
                 false, true);
     }
@@ -356,9 +370,16 @@ class EmbeddedSlotDeployerTest {
         return file;
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
+    private PoolConfig configWithFreeHttpPorts() throws IOException {
+        for (int attempt = 0; attempt < 50; attempt++) {
+            PoolConfig candidate = config(1, ThreadLocalRandom.current().nextInt(15000, 30000));
+            try (ServerSocket first = new ServerSocket(candidate.httpPort(1));
+                 ServerSocket second = new ServerSocket(candidate.httpPort(2))) {
+                return candidate;
+            } catch (BindException e) {
+                // Try another base if either slot's HTTP port is occupied.
+            }
         }
+        throw new IOException("Could not find two free HTTP ports for the Embedded pool test");
     }
 }
