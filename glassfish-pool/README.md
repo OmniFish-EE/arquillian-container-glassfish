@@ -52,7 +52,9 @@ deployments. The plugin's `up` describes the GlassFish Embedded the slots
 run in `poolDir/embedded.properties`. The test JVM leases a slot as above,
 and each `deploy` then starts a child JVM of its own, with the archive, on
 the slot's ports; the `undeploy` ends that child. A slot runs one child at
-a time. See [Running tests on GlassFish Embedded](../glassfish-pool-maven-plugin/README.md#running-tests-on-glassfish-embedded).
+a time: an archive deployed while another one's child runs gets a slot of
+its own, which the container leases for it, and its `undeploy` hands back.
+See [Running tests on GlassFish Embedded](../glassfish-pool-maven-plugin/README.md#running-tests-on-glassfish-embedded).
 
 With the plugin's `<embeddedMode>in-process</embeddedMode>`, the test JVM
 hosts GlassFish Embedded itself instead: it boots GlassFish from the stage
@@ -287,7 +289,7 @@ on the pool plugin.
 | `leaseTimeoutSeconds` | long    | `600`                            | Lease wait before failing the test JVM.                                                                     |
 | `restartOnRelease`    | boolean | `-Dgf.pool.restartOnRelease`/`false` | Restart GF on the leased slot before releasing the lock. See [Restarting GlassFish between tests](#restarting-glassfish-between-tests). On GlassFish Embedded, each deployment starts a child of its own, or GlassFish stops with the container in the test JVM, so there's nothing to restart. |
 | `serverLogToConsole`  | boolean | `-Dglassfish.serverLogToConsole`/`false` | Show what the leased slot's server writes to its `server.log` on the console while the slot is leased, prefixed with `[glassfish:slot-N]`, coloured per slot when Maven's console shows colour (`glassfish.serverLogColor`, set by the plugin's extension). It starts at the log's end, so a slot's earlier output isn't repeated; containers that share a slot see each line once. Slot startup during `up` or a grow isn't shown. On GlassFish Embedded, it shows each child's output, which also goes to `slot-N/glassfish-embedded.log`. |
-| `slotGroup`           | String  | `-Dgf.pool.slotGroup`/(empty)    | Slot-sharing key; containers sharing it reuse one slot. Inferred from the `<group>` qualifier when `gf.pool.shareGroupSlot=true`. See [Sharing one slot across containers](#sharing-one-slot-across-containers). On GlassFish Embedded, the slot still runs one deployment at a time, of whichever container. In the test JVM, the containers share its one GlassFish; a container on another slot of the same test JVM fails at its start. |
+| `slotGroup`           | String  | `-Dgf.pool.slotGroup`/(empty)    | Slot-sharing key; containers sharing it reuse one slot. Inferred from the `<group>` qualifier when `gf.pool.shareGroupSlot=true`. See [Sharing one slot across containers](#sharing-one-slot-across-containers). On GlassFish Embedded from the command line, the slot runs one deployment at a time, of whichever container, and an archive deployed while another one runs there gets a slot of its own. In the test JVM, the containers share its one GlassFish; a container on another slot of the same test JVM fails at its start. |
 | `instanceRoot`        | String  | (none)                           | With `<embeddedMode>in-process</embeddedMode>`: an instance root of your own for the GlassFish the test JVM hosts, as the `glassfish-embedded` Arquillian Container takes it. Each test JVM boots on a copy, in its slot's directory, with the slot's ports. |
 | `configurationXml`    | String  | (none)                           | With `<embeddedMode>in-process</embeddedMode>`: a `domain.xml` of your own, which each test JVM runs a copy of, with the slot's ports. |
 | `adminUser`           | String  | `admin`                          | Inherited from `CommonGlassFishConfiguration`.                                                              |

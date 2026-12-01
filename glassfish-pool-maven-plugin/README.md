@@ -686,10 +686,18 @@ JVM leases, and the undeploy ends that child.
   | +7 | the JMS broker's RMI registry |
   | +9 | the debugger |
 
-- **One deployment per slot at a time:** a deployment to a slot whose child
-  still runs fails, before it disturbs that child. A test class with two
-  deployments at once needs two containers, as in an Arquillian group, each
-  on a slot of its own.
+- **Two archives at once:** a slot runs one child at a time. An archive
+  deployed while another archive's child runs on its container's slot gets
+  a slot of its own, which the container leases for it, the pool growing
+  when every slot is busy, and which its undeploy hands back. So a test
+  class with two deployments on one container, as an OpenID provider and its
+  client, runs each on a GlassFish of its own, with ports of its own, and
+  `@ArquillianResource @OperateOnDeployment("…") URL` gives each its own
+  URL. The log names the slot each archive deployed on.
+  - Archives that assume one server, by calling each other on the same
+    port, or through JNDI or remote EJBs, need domain slots, `full` or
+    `web`, or GlassFish Embedded in the test JVM, which deploy every archive
+    to one GlassFish.
 - **Settings and commands:**
   - Each child gets `<systemProperties>`, `<maxHeapSize>` and
     `<enableAssertions>` as JVM options.
@@ -723,9 +731,10 @@ JVM leases, and the undeploy ends that child.
 - **What doesn't apply:** `restartOnRelease` has nothing to restart.
   `<sourcePostBootCommands>`, `<poolSource>` and `<unpackSkip>` fail on an
   Embedded edition.
-- **`glassfish-pool:run`** runs the project on GlassFish Embedded too, from
-  the command line, on a leased slot's ports. Its debugger, on by default in
-  a build that runs `run`, is on the slot's debug port. With
+- **`glassfish-pool:run`** runs the project's one archive on GlassFish
+  Embedded too, from the command line, on a leased slot's ports. Its
+  debugger, on by default in a build that runs `run`, is on the slot's debug
+  port. With
   `<embeddedMode>in-process</embeddedMode>`, Maven's own JVM hosts it
   instead: see *In Maven's JVM*.
 

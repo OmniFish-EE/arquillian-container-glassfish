@@ -22,6 +22,17 @@ def summary = { String execution -> new File(basedir, "target/failsafe-reports/$
 assert summary('two-jvms').contains('<completed>2</completed>')
 assert summary('one-jvm').contains('<skipped>1</skipped>')
 
+// A provider and its client, two archives of one test on one container, each ran on a slot of its own, and the
+// client reached the provider. Its own report says so, which the build with an overlay below cleans away.
+def ranAll = { String test ->
+    def report = new File(basedir, "target/failsafe-reports/TEST-ee.omnifish.arquillian.container.glassfish.pool."
+            + "embedded.it.${test}.xml")
+    assert report.exists() : "${test} didn't run"
+    def suite = (report.text =~ /<testsuite [^>]*>/)[0]
+    ['tests="1"', 'failures="0"', 'errors="0"', 'skipped="0"'].each { assert suite.contains(it) : suite }
+}
+ranAll('TwoDeploymentsIT')
+
 def answers = { int port ->
     try {
         new Socket('localhost', port).close()
@@ -87,6 +98,7 @@ assert overlaid.exitValue() == 0 : overlayLog
 assert overlayLog.contains('Overlaid ')
 assert summary('one-jvm').contains('<skipped>0</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
+ranAll('TwoDeploymentsIT')
 assert records().isEmpty()
 
 // The invoker counts a script that returns anything but true or null as failed.

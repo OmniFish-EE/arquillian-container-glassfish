@@ -27,7 +27,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 /**
  * Two archives on the one GlassFish the test JVM hosts, which deploys to it
  * while it runs: undeploying one leaves the other serving, on the port the
- * test JVM leased. From the command line, a slot runs one archive at a time.
+ * test JVM leased. From the command line, each archive that deploys while
+ * another runs gets a GlassFish, and a slot, of its own.
  */
 @ExtendWith(ArquillianExtension.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)

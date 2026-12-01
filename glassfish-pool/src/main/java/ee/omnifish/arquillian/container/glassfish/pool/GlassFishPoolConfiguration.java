@@ -47,7 +47,10 @@ import ee.omnifish.arquillian.container.glassfish.CommonGlassFishConfiguration;
  *       usually leave this unset and instead pass {@code gf.pool.shareGroupSlot=true},
  *       which infers {@code slotGroup} from the {@code <group>} qualifier (see
  *       {@link GroupSlotInference}); set it explicitly only to share across
- *       non-grouped containers or to override that inference.</li>
+ *       non-grouped containers or to override that inference. On GlassFish
+ *       Embedded from the command line, the shared slot runs one archive's
+ *       child at a time, and an archive deployed while another one runs there
+ *       gets a slot of its own.</li>
  *   <li>{@code instanceRoot} and {@code configurationXml} — with the pool
  *       plugin's {@code <embeddedMode>in-process</embeddedMode>}, an instance
  *       root or a {@code domain.xml} of the user's own for the GlassFish the

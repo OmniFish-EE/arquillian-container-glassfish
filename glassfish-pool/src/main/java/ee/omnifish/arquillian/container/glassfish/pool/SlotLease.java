@@ -25,7 +25,9 @@ import ee.omnifish.glassfish.admin.ServerLogTailer;
  * being released).
  *
  * <p>On GlassFish Embedded, the slot runs one child at a time, which the
- * archive that claims it holds, also for containers that share the slot.
+ * archive that claims it holds, also for containers that share the slot. An
+ * archive deployed while another holds it gets a slot of its own
+ * ({@link EmbeddedSlotDeployer}).
  * When the test JVM hosts GlassFish itself, the lease holds it
  * ({@link #hostedSlot}), for the containers that share the slot, and closing
  * the lease shuts it down first.
