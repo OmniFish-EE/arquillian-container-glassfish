@@ -41,19 +41,21 @@ import ee.omnifish.glassfish.admin.embedded.EmbeddedPorts;
 import ee.omnifish.glassfish.admin.embedded.EmbeddedWorkDir;
 
 /**
- * Deploys archives to a leased slot for GlassFish Embedded: each deployment
- * starts a child of its own, on the slot's ports, with the archive, the way
+ * Deploys archives to leased slots for GlassFish Embedded: each deployment
+ * starts a child of its own, on a slot's ports, with the archive, the way
  * GlassFish Embedded runs an application from the command line, and the
  * undeploy ends it. Nothing is deployed to a child that runs.
  *
- * <p>The slot runs one child at a time. The archive that claims it holds it,
- * so a second archive's deployment fails before it disturbs the first, and
- * the undeploy Arquillian calls after that failure ends nothing. A deployment
- * that fails after its claim ends the child it started, and releases the
- * claim, as no undeploy may follow.
+ * <p>A slot runs one child at a time. An archive takes the container's own
+ * slot when no other archive's child runs there; otherwise it gets a slot of
+ * its own, which the deployer leases for it, the pool growing when every slot
+ * is busy, and which its undeploy hands back. So each archive deployed while
+ * another runs has a GlassFish, ports and a URL of its own. A deployment that
+ * fails ends the child it started, and gives up its slot, as no undeploy may
+ * follow.
  *
- * <p>The child's output goes to {@code slot-N/glassfish-embedded.log}, and
- * with {@code serverLogToConsole} to the console too. A start that fails
+ * <p>A child's output goes to its slot's {@code slot-N/glassfish-embedded.log},
+ * and with {@code serverLogToConsole} to the console too. A start that fails
  * says the last lines in its exception.
  */
 final class EmbeddedSlotDeployer {
@@ -66,7 +68,8 @@ final class EmbeddedSlotDeployer {
     /** The output of the slot's last child, in the slot's directory. */
     static final String LOG_FILE = "glassfish-embedded.log";
 
-    private final SlotLease lease;
+    private final SlotLease primary;
+    private final SlotLeaser leaser;
     private final EmbeddedGlassFish glassfish;
     private final PoolConfig poolConfig;
     private final GlassFishPoolConfiguration configuration;
@@ -74,35 +77,45 @@ final class EmbeddedSlotDeployer {
     /** The children of the archives this deployer deployed, by their ids. */
     private final Map<String, Deployed> deployed = new HashMap<>();
 
-    EmbeddedSlotDeployer(SlotLease lease, EmbeddedGlassFish glassfish, PoolConfig poolConfig,
+    /**
+     * @param primary the container's own slot, which containers that share it
+     *        through {@code slotGroup} share
+     * @param leaser leases the slots of the archives deployed while another
+     *        archive's child runs on {@code primary}
+     */
+    EmbeddedSlotDeployer(SlotLease primary, SlotLeaser leaser, EmbeddedGlassFish glassfish, PoolConfig poolConfig,
                          GlassFishPoolConfiguration configuration) {
-        this.lease = lease;
+        this.primary = primary;
+        this.leaser = leaser;
         this.glassfish = glassfish;
         this.poolConfig = poolConfig;
         this.configuration = configuration;
     }
 
-    ProtocolMetaData deploy(Archive<?> archive) throws DeploymentException {
+    synchronized ProtocolMetaData deploy(Archive<?> archive) throws DeploymentException {
         String id = archive.getId();
-        int slot = lease.slotIndex();
-        if (!lease.claimChild(id)) {
-            throw new DeploymentException("Pool slot " + slot + " runs another archive on GlassFish Embedded, which "
-                    + "runs one archive per slot at a time, so " + archive.getName() + " can't deploy there. Deploy it "
-                    + "to a container that doesn't share the slot.");
+        Deployed running = deployed.get(id);
+        if (running != null) {
+            throw new DeploymentException(archive.getName() + " runs already on GlassFish Embedded, on pool slot "
+                    + running.lease.slotIndex() + ": undeploy it before deploying it again");
         }
 
-        EmbeddedChild child = null;
+        SlotLease lease = slotFor(archive);
+        boolean own = lease != primary;
+        int slot = lease.slotIndex();
+        Path exported = lease.slotDir().resolve(archive.getName());
+        EmbeddedWorkDir workDir = null;
         ChildLog log = null;
+        EmbeddedChild child = null;
+        Deployed entry = null;
         try {
-            EmbeddedPorts ports = ports();
-            requireFree(ports);
+            EmbeddedPorts ports = ports(lease);
+            requireFree(ports, slot);
             glassfish.requireMainClass();
-            Path exported = lease.slotDir().resolve(archive.getName());
-            archive.as(ZipExporter.class).exportTo(exported.toFile(), true);
             String name;
             Map<String, String> webModules;
-            EmbeddedWorkDir workDir;
             try {
+                archive.as(ZipExporter.class).exportTo(exported.toFile(), true);
                 name = applicationName(archive.getName(), exported);
                 webModules = archive.getName().endsWith(".ear") ? EarWebModules.webModules(exported) : Map.of();
                 workDir = EmbeddedWorkDir.create(lease.slotDir(), exported, glassfish, ports);
@@ -112,91 +125,154 @@ final class EmbeddedSlotDeployer {
             boolean war = archive.getName().endsWith(".war");
             EmbeddedCommand command = new EmbeddedCommand(glassfish, archive.getName(), war)
                     .ports(ports)
-                    .debug(debug(), configuration.isSuspend())
+                    .debug(debug(lease), configuration.isSuspend())
                     .jvmOptions(jvmOptions())
                     .commands(commands())
                     .name(name)
                     .deployOptions(deployOptions(configuration))
                     .listServlets(webModules);
-            List<String> line;
-            try {
-                line = command.build();
-            } catch (IOException | RuntimeException e) {
-                workDir.close();
-                throw e;
-            }
-            log = new ChildLog(lease.slotDir().resolve(LOG_FILE), consolePrefix());
-            child = EmbeddedChild.start(line, workDir, command.startup(), lease.slotDir(), false, log);
+            List<String> line = command.build();
+            log = new ChildLog(lease.slotDir().resolve(LOG_FILE), consolePrefix(slot));
+            // The child takes the work dir: it removes it as it ends, also when it fails to start.
+            EmbeddedWorkDir started = workDir;
+            workDir = null;
+            child = EmbeddedChild.start(line, started, command.startup(), lease.slotDir(), false, log);
             Thread hook = new Thread(child::close, "glassfish-pool slot " + slot + " child");
             Runtime.getRuntime().addShutdownHook(hook);
-            deployed.put(id, new Deployed(child, log, hook));
+            entry = new Deployed(lease, own, child, log, hook);
+            deployed.put(id, entry);
             child.awaitStarted(START_TIMEOUT);
-            LOG.info("Deployed " + child.name() + " on GlassFish Embedded, on pool slot " + slot);
+            LOG.info("Deployed " + child.name() + " on GlassFish Embedded, on pool slot " + slot
+                    + (own ? ", as another archive's runs on the container's slot " + primary.slotIndex() : ""));
 
             boolean secure = configuration.isHttpsPortAsDefault();
             return metaData(secure ? ports.https() : ports.http(), secure, child.servlets());
         } catch (StartFailedException e) {
-            end(id);
+            undo(id, entry, lease, own, child, log, workDir, e);
             throw new DeploymentException(e.getMessage() + ", on pool slot " + slot + ". Its last lines, of "
                     + lease.slotDir().resolve(LOG_FILE) + ":\n" + String.join("\n", e.lastLines()), e);
-        } catch (IOException | RuntimeException e) {
-            if (!end(id)) {
-                if (child != null) {
-                    child.close();
-                }
-                if (log != null) {
-                    log.close();
-                }
-                lease.releaseChild(id);
+        } catch (IOException | RuntimeException | Error e) {
+            undo(id, entry, lease, own, child, log, workDir, e);
+            if (e instanceof Error) {
+                throw (Error) e;
             }
             throw new DeploymentException("Could not deploy " + archive.getName() + " on GlassFish Embedded, on "
                     + "pool slot " + slot + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
-            end(id);
+            undo(id, entry, lease, own, child, log, workDir, e);
             Thread.currentThread().interrupt();
             throw new DeploymentException("Interrupted while " + archive.getName() + " deployed", e);
         }
     }
 
     /**
-     * End the child of {@code archive}, if this deployer deployed it. An
-     * archive whose deployment was refused or failed has none, so nothing
-     * ends.
+     * The slot {@code archive} deploys to, claimed for it: the container's,
+     * unless another archive's child runs there, and then one leased for it.
      */
-    void undeploy(Archive<?> archive) {
-        if (end(archive.getId())) {
-            LOG.info("Ended " + archive.getName() + "'s GlassFish Embedded, on pool slot " + lease.slotIndex());
+    private SlotLease slotFor(Archive<?> archive) throws DeploymentException {
+        String id = archive.getId();
+        if (primary.claimChild(id)) {
+            return primary;
+        }
+
+        SlotLease own;
+        try {
+            own = leaser.leaseForDeployment();
+        } catch (IOException | RuntimeException e) {
+            throw new DeploymentException("Pool slot " + primary.slotIndex() + " runs another archive on GlassFish "
+                    + "Embedded, and no other slot could be leased for " + archive.getName() + ": " + e.getMessage(),
+                    e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DeploymentException("Interrupted while leasing a pool slot for " + archive.getName(), e);
+        }
+        own.claimChild(id);
+        return own;
+    }
+
+    /**
+     * Undo a deployment that failed: through its entry once it has one, or
+     * else what it made so far, in the same order. What an undo step throws
+     * goes with {@code failure}.
+     */
+    private void undo(String id, Deployed entry, SlotLease lease, boolean own, EmbeddedChild child, ChildLog log,
+            EmbeddedWorkDir workDir, Throwable failure) {
+        if (entry != null) {
+            undo(failure, () -> end(id));
+            return;
+        }
+
+        undo(failure, child == null ? null : child::close);
+        undo(failure, log == null ? null : log::close);
+        undo(failure, workDir == null ? null : workDir::close);
+        undo(failure, () -> lease.releaseChild(id));
+        undo(failure, own ? lease::close : null);
+    }
+
+    /** Run {@code step}, if any, adding what it throws to {@code failure}. */
+    private static void undo(Throwable failure, Runnable step) {
+        if (step == null) {
+            return;
+        }
+
+        try {
+            step.run();
+        } catch (Throwable e) {
+            if (failure != e) {
+                failure.addSuppressed(e);
+            }
+        }
+    }
+
+    /**
+     * End the child of {@code archive}, if this deployer deployed it, and
+     * hand a slot leased for it back. An archive whose deployment was refused
+     * or failed has none, so nothing ends.
+     */
+    synchronized void undeploy(Archive<?> archive) {
+        Deployed child = deployed.get(archive.getId());
+        if (child != null && end(archive.getId())) {
+            LOG.info("Ended " + archive.getName() + "'s GlassFish Embedded, on pool slot " + child.lease.slotIndex());
         }
     }
 
     /** End the children still running, as when the container stops without undeploying. */
-    void close() {
+    synchronized void close() {
         for (String id : new ArrayList<>(deployed.keySet())) {
             end(id);
         }
     }
 
-    /** End the child of {@code id}, and release its claim; false when there's none. */
+    /**
+     * End the child of {@code id}, release its claim, and hand a slot leased
+     * for it back; false when there's none.
+     */
     private boolean end(String id) {
         Deployed child = deployed.remove(id);
         if (child == null) {
             return false;
         }
 
-        child.close();
-        lease.releaseChild(id);
+        try {
+            child.close();
+        } finally {
+            child.lease.releaseChild(id);
+            if (child.own) {
+                child.lease.close();
+            }
+        }
         return true;
     }
 
-    /** The slot's ports, with the debugger's on the slot's debug port. */
-    private EmbeddedPorts ports() {
+    /** {@code lease}'s ports, with the debugger's on its slot's debug port. */
+    private EmbeddedPorts ports(SlotLease lease) {
         SlotPorts slot = lease.ports();
         int debugPort = (slot.debugPort() > 0) ? slot.debugPort() : poolConfig.debugPort(lease.slotIndex());
         return slot.embeddedPorts(debugPort);
     }
 
     /** With a debugger when {@code up} gave the slot one, or the test JVM has {@code glassfish.debug}. */
-    private boolean debug() {
+    private boolean debug(SlotLease lease) {
         return lease.ports().debugPort() > 0 || configuration.isDebug();
     }
 
@@ -204,11 +280,11 @@ final class EmbeddedSlotDeployer {
      * Fail when something already answers on a port the child would open, as
      * a child its test JVM left running before {@code down} ended it.
      */
-    private void requireFree(EmbeddedPorts ports) throws IOException {
+    private void requireFree(EmbeddedPorts ports, int slot) throws IOException {
         for (int port : ports.listening(glassfish.isJar())) {
-            if (PoolProvisioner.isPortHealthy(port)) {
-                throw new IOException("Something already answers on port " + port + " of pool slot "
-                        + lease.slotIndex() + ", where GlassFish Embedded would start");
+            if (EmbeddedPorts.answers(port)) {
+                throw new IOException("Something already answers on port " + port + " of pool slot " + slot
+                        + ", where GlassFish Embedded would start");
             }
         }
     }
@@ -257,10 +333,9 @@ final class EmbeddedSlotDeployer {
         return options;
     }
 
-    private String consolePrefix() {
+    private String consolePrefix(int slot) {
         return configuration.isServerLogToConsole()
-                ? ServerLogTailer.prefix("glassfish:slot-" + lease.slotIndex(), lease.slotIndex() - 1,
-                        configuration.isServerLogColor())
+                ? ServerLogTailer.prefix("glassfish:slot-" + slot, slot - 1, configuration.isServerLogColor())
                 : null;
     }
 
@@ -289,14 +364,22 @@ final class EmbeddedSlotDeployer {
         return metaData;
     }
 
-    /** A deployed archive's child, with its log and the shutdown hook that ends it with the JVM. */
+    /**
+     * A deployed archive's child, with the lease of the slot it runs on,
+     * whether that's a slot leased for it, its log and the shutdown hook that
+     * ends it with the JVM.
+     */
     private static final class Deployed {
 
+        final SlotLease lease;
+        final boolean own;
         final EmbeddedChild child;
         final ChildLog log;
         final Thread hook;
 
-        Deployed(EmbeddedChild child, ChildLog log, Thread hook) {
+        Deployed(SlotLease lease, boolean own, EmbeddedChild child, ChildLog log, Thread hook) {
+            this.lease = lease;
+            this.own = own;
             this.child = child;
             this.log = log;
             this.hook = hook;
