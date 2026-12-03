@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+
+  Copyright (c) 2026 OmniFish and/or its affiliates. All rights reserved.
+
+  The contents of this file are subject to the terms of either the GNU
+  General Public License Version 2 only ("GPL") or the Common Development
+  and Distribution License("CDDL") (collectively, the "License").  You
+  may not use this file except in compliance with the License.  You can
+  obtain a copy of the License at
+  https://github.com/payara/Payara/blob/master/LICENSE.txt
+
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>ee.omnifish.arquillian</groupId>
+        <artifactId>glassfish-containers-main</artifactId>
+        <version>@project.version@</version>
+        <relativePath>../../../..</relativePath>
+    </parent>
+
+    <groupId>ee.omnifish.arquillian.test</groupId>
+    <artifactId>provision-url-test</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Integration Test: GlassFish from a URL</name>
+    <description>
+        Provisions GlassFish from a URL: the Web ZIP with glassfish:provision,
+        from a &lt;distribution&gt; &lt;url&gt;, and GlassFish Embedded's JAR
+        with glassfish-pool:provision, from -Dgf.pool.distribution, both
+        served over HTTP by verify.groovy. This build gives neither URL, so
+        the versions apply. Starts no server. Run via integration-tests'
+        maven-invoker harness.
+    </description>
+
+    <properties>
+        <!-- The slot glassfish-pool:provision provisions. -->
+        <gf.pool.slot>1</gf.pool.slot>
+    </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>ee.omnifish.glassfish</groupId>
+                <artifactId>glassfish-maven-plugin</artifactId>
+                <version>@project.version@</version>
+                <configuration>
+                    <edition>web</edition>
+                    <version>@glassfish.version@</version>
+                    <!-- Undefined unless a run sets it, which then wins over the version. -->
+                    <distribution>
+                        <url>${provision.url}</url>
+                    </distribution>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>ee.omnifish.arquillian</groupId>
+                <artifactId>glassfish-pool-maven-plugin</artifactId>
+                <version>@project.version@</version>
+                <configuration>
+                    <poolDir>${project.build.directory}/pool</poolDir>
+                    <!-- Not glassfish:provision's target/dist. -->
+                    <stageDir>${project.build.directory}/pool-dist</stageDir>
+                    <edition>embedded</edition>
+                    <!-- -Dgf.pool.distribution wins over it, since <distribution> isn't configured. -->
+                    <version>@glassfish.version@</version>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

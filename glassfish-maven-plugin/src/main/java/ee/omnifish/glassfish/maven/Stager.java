@@ -42,8 +42,8 @@ import ee.omnifish.glassfish.maven.staging.TrustedCert;
 /**
  * The Maven side of staging, shared by {@code glassfish:provision} and the
  * pool plugin's {@code up}/{@code provision}: resolves artifacts through the
- * build's repositories, works out where the install lands, and runs
- * {@link GlassFishStaging}.
+ * build's repositories, or downloads a distribution that a URL gives, works
+ * out where the install lands, and runs {@link GlassFishStaging}.
  *
  * <p>The goals declare their staging {@code @Parameter}s themselves, because
  * their {@code -D} names differ ({@code glassfish.*} here, {@code gf.pool.*}
@@ -54,9 +54,20 @@ public final class Stager {
     private final ArtifactResolver resolver;
     private final Log log;
 
+    /**
+     * Resolve artifacts through the build's repositories, and a distribution
+     * that a URL gives through a {@link DistributionDownload} into the
+     * session's local repository.
+     */
     public Stager(RepositorySystem repoSystem, RepositorySystemSession repoSession,
                   List<RemoteRepository> remoteRepos, Log log) {
-        this(coord -> resolve(repoSystem, repoSession, remoteRepos, coord), log);
+        this(coord -> fromUrl(coord) ? new DistributionDownload(repoSession, log).resolve((DistributionCoord) coord)
+                : resolve(repoSystem, repoSession, remoteRepos, coord), log);
+    }
+
+    /** Package-private for unit tests: artifacts through {@code resolver}, and a URL through {@code download}. */
+    Stager(ArtifactResolver resolver, DistributionDownload download, Log log) {
+        this(coord -> fromUrl(coord) ? download.resolve((DistributionCoord) coord) : resolver.resolve(coord), log);
     }
 
     /** Package-private for unit tests, which resolve to local files. */
@@ -99,7 +110,7 @@ public final class Stager {
                           CertImport certImport, StagingCommands commands, String homeParameter)
             throws MojoExecutionException {
         boolean willUnpack = !unpackSkip && distribution != null;
-        if (willUnpack) {
+        if (willUnpack && !distribution.hasUrl()) {
             requireVersion(distribution);
         }
         // A GlassFish Embedded JAR is copied, not unpacked: there's no install root, and its truststore is its own.
@@ -185,6 +196,11 @@ public final class Stager {
         } catch (IOException e) {
             throw new MojoExecutionException(e.getMessage(), e);
         }
+    }
+
+    /** Whether {@code coord} is a distribution that a URL gives, rather than an artifact. */
+    private static boolean fromUrl(ArtifactCoord coord) {
+        return coord instanceof DistributionCoord && ((DistributionCoord) coord).hasUrl();
     }
 
     private static void requireVersion(DistributionCoord distribution) throws MojoExecutionException {

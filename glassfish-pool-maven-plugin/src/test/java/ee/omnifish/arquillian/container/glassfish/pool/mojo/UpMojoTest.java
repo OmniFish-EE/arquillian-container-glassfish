@@ -294,6 +294,34 @@ class UpMojoTest {
                 + "web editions"), e.getMessage());
     }
 
+    @Test
+    void aDistributionWithAUrlAndCoordinatesFailsTheBuild() {
+        UpMojo up = upInModule(true);
+        up.distribution = new DistributionCoord();
+        up.distribution.setUrl("https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip");
+        up.distribution.setVersion("8.0.5");
+
+        MojoExecutionException e = assertThrows(MojoExecutionException.class, up::buildPreStage);
+
+        assertTrue(e.getMessage().contains("<distribution> takes a <url> or coordinates"), e.getMessage());
+    }
+
+    /** A JAR runs only on GlassFish Embedded: without an edition, it implies one; with another, it fails. */
+    @Test
+    void aJarDistributionImpliesAnEmbeddedEdition() throws Exception {
+        UpMojo up = upInModule(true);
+        up.distribution = new DistributionCoord();
+        up.distribution.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/"
+                + "9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar");
+
+        assertTrue(up.edition().isEmbedded());
+
+        up.edition = "full";
+        MojoExecutionException e = assertThrows(MojoExecutionException.class, up::buildPreStage);
+
+        assertTrue(e.getMessage().contains("<edition>full</edition> unpacks a ZIP"), e.getMessage());
+    }
+
     /** {@code up} running in a module of a build whose top-level project is the module's parent. */
     private static UpMojo upInModule(boolean multiModule) {
         MavenProject root = new MavenProject();

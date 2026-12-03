@@ -214,6 +214,42 @@ class StagerTest {
         assertEquals(certImport, spec.certImport());
     }
 
+    @Test
+    void aUrlNeedsNoVersionAndItsZipGivesTheInstallRoot() throws Exception {
+        Path zip = zip("glassfish8/glassfish/bin/asadmin");
+        File stageDir = tmp.resolve("dist").toFile();
+
+        StageSpec spec = new Stager(coord -> zip, log).spec(url("https://example.org/glassfish-nightly.zip"),
+                stageDir, false, null, null, null, false, CertImport.NONE, HOME);
+
+        assertEquals(stageDir.toPath().resolve("glassfish8"), spec.home());
+    }
+
+    /** A GlassFish Embedded JAR from a URL is staged under the URL's file name, and needs an Embedded edition. */
+    @Test
+    void anEmbeddedJarFromAUrlIsStagedUnderItsFileName() throws Exception {
+        DistributionCoord jar = Edition.EMBEDDED.distribution(null, url("https://repo1.maven.org/maven2/org/"
+                + "glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar"), false);
+
+        StageSpec spec = new Stager(coord -> {
+            throw new AssertionError("resolved " + coord.toGav());
+        }, log).spec(jar, tmp.toFile(), false, null, null, null, false, CertImport.NONE, HOME);
+        Stager.checkEdition(Edition.EMBEDDED, jar, null, false, false, HOME);
+        MojoExecutionException e = assertThrows(MojoExecutionException.class,
+                () -> Stager.checkEdition(Edition.FULL, jar, null, false, false, HOME));
+
+        assertNull(spec.home());
+        assertEquals(tmp.resolve("glassfish-embedded-all-9.0.0-M4.jar"),
+                Stager.embeddedGlassFish(spec, null, null).jar());
+        assertThat(e.getMessage(), containsString("for GlassFish Embedded, set <edition>embedded</edition>"));
+    }
+
+    private static DistributionCoord url(String url) {
+        DistributionCoord dist = new DistributionCoord();
+        dist.setUrl(url);
+        return dist;
+    }
+
     private static DistributionCoord distribution(String version) {
         DistributionCoord dist = new DistributionCoord();
         dist.setVersion(version);

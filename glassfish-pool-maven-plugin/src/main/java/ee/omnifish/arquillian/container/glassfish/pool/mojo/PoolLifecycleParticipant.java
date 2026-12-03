@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import ee.omnifish.arquillian.container.glassfish.pool.PoolBootstrap;
 import ee.omnifish.arquillian.container.glassfish.pool.PoolConfig;
+import ee.omnifish.glassfish.maven.staging.DistributionCoord;
 import ee.omnifish.glassfish.maven.staging.Edition;
 
 import static ee.omnifish.glassfish.maven.LifecycleSupport.bind;
@@ -87,6 +88,7 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     static final String GOAL_PREFIX = "glassfish-pool";
     static final String DEBUG_PROPERTY = "glassfish.debug";
     static final String EDITION_PROPERTY = "gf.pool.edition";
+    static final String DISTRIBUTION_PROPERTY = "gf.pool.distribution";
     static final String EMBEDDED_MODE_PROPERTY = "gf.pool.embeddedMode";
 
     private static final Logger LOG = LoggerFactory.getLogger(PoolLifecycleParticipant.class);
@@ -263,23 +265,56 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     /**
      * Whether the test JVMs host the pool's GlassFish Embedded: the plugin's
      * configuration, or else the properties, give an Embedded
-     * {@code <edition>} and {@code <embeddedMode>in-process</embeddedMode>}.
-     * Package-private for unit tests.
+     * {@code <edition>}, or without one, a JAR {@code <distribution>}, and
+     * {@code <embeddedMode>in-process</embeddedMode>}. Package-private for
+     * unit tests.
      */
     static boolean isInProcess(Plugin plugin, Properties properties) {
-        String edition = setting(plugin, "edition", properties, EDITION_PROPERTY);
         String mode = setting(plugin, "embeddedMode", properties, EMBEDDED_MODE_PROPERTY);
-        if (edition == null || mode == null) {
+        if (mode == null) {
             return false;
         }
 
         try {
-            return Edition.of(edition).isEmbedded()
+            String edition = setting(plugin, "edition", properties, EDITION_PROPERTY);
+            return Edition.of(edition, distribution(plugin, properties)).isEmbedded()
                     && AbstractStagingPoolMojo.IN_PROCESS.equals(mode.trim().toLowerCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             // up says what's wrong with it.
             return false;
         }
+    }
+
+    /**
+     * The plugin-level {@code <distribution>}, as a URL or coordinates, or its
+     * text form, or else its property; {@code null} when neither has one.
+     */
+    private static DistributionCoord distribution(Plugin plugin, Properties properties) {
+        Xpp3Dom configuration = (Xpp3Dom) plugin.getConfiguration();
+        Xpp3Dom element = (configuration == null) ? null : configuration.getChild("distribution");
+        DistributionCoord distribution = new DistributionCoord();
+        if (element != null && element.getChildCount() > 0) {
+            distribution.setUrl(child(element, "url"));
+            distribution.setGroupId(child(element, "groupId"));
+            distribution.setArtifactId(child(element, "artifactId"));
+            distribution.setType(child(element, "type"));
+            distribution.setClassifier(child(element, "classifier"));
+            return distribution;
+        }
+        String text = setting(plugin, "distribution", properties, DISTRIBUTION_PROPERTY);
+        if (text == null) {
+            return null;
+        }
+
+        distribution.set(text);
+        return distribution;
+    }
+
+    /** The text of {@code element}'s child {@code name}, or {@code null}, as {@link #setting} treats it. */
+    private static String child(Xpp3Dom element, String name) {
+        Xpp3Dom child = element.getChild(name);
+        String value = (child == null) ? null : child.getValue();
+        return (value == null || value.isBlank() || value.contains("${")) ? null : value;
     }
 
     /** A setting of the plugin-level configuration, or else its property; {@code null} when neither has one. */

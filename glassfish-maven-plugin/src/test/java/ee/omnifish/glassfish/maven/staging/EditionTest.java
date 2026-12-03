@@ -67,6 +67,58 @@ class EditionTest {
         assertThat(Edition.WEB.distribution("9.0.0", nested, false), sameInstance(nested));
     }
 
+    /** A URL wins over the version, as in {@code <url>${glassfish.url}</url>} next to {@code <version>}. */
+    @Test
+    void aUrlIsUsedAsItIs() {
+        DistributionCoord zip = url("https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip");
+        DistributionCoord jar = url("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/"
+                + "9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar");
+        DistributionCoord typed = url("https://example.org/download?id=123");
+        typed.setType("jar");
+
+        assertThat(Edition.FULL.distribution("8.0.5", zip, false), sameInstance(zip));
+        assertThat(Edition.EMBEDDED.distribution("8.0.5", zip, true), sameInstance(zip));
+        assertThat(Edition.EMBEDDED.distribution(null, jar, false), sameInstance(jar));
+        assertThat(Edition.EMBEDDED_WEB.distribution(null, typed, false), sameInstance(typed));
+    }
+
+    /** A URL with coordinates fails, whichever element comes first. */
+    @Test
+    void aUrlWithCoordinatesFails() {
+        DistributionCoord versionFirst = new DistributionCoord();
+        versionFirst.setVersion("8.0.5");
+        versionFirst.setUrl("https://example.org/glassfish.zip");
+        DistributionCoord urlFirst = url("https://example.org/glassfish.zip");
+        urlFirst.setGroupId("org.example");
+        DistributionCoord classified = url("https://example.org/glassfish.zip");
+        classified.setClassifier("linux");
+        DistributionCoord text = new DistributionCoord();
+        text.set("org.example:server:1.0");
+        text.setUrl("https://example.org/glassfish.zip");
+
+        for (DistributionCoord distribution : new DistributionCoord[] {versionFirst, urlFirst, classified, text}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> Edition.FULL.distribution("8.0.5", distribution, false));
+            assertThat(e.getMessage(), containsString("<distribution> takes a <url> or coordinates"));
+        }
+    }
+
+    @Test
+    void aUrlOfAnotherSchemeFails() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> Edition.FULL.distribution(null, url("ftp://example.org/glassfish.zip"), false));
+
+        assertThat(e.getMessage(), equalTo("<distribution> takes an http, https or file <url>, not "
+                + "ftp://example.org/glassfish.zip"));
+    }
+
+    /** What Maven injects for a {@code <distribution>} that isn't configured, as it has a {@code -D} property. */
+    @Test
+    void anEmptyDistributionLeavesTheVersion() {
+        assertThat(Edition.FULL.distribution("8.0.5", new DistributionCoord(), false).toGav(),
+                equalTo("org.glassfish.main.distributions:glassfish:8.0.5:zip"));
+    }
+
     @Test
     void withoutAVersionThereIsNoArtifact() {
         assertThat(Edition.FULL.distribution(null, null, false), nullValue());
@@ -82,5 +134,47 @@ class EditionTest {
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Edition.of("micro"));
         assertThat(e.getMessage(), containsString("full, web, embedded or embedded-web, not 'micro'"));
+    }
+
+    /** Only GlassFish Embedded runs a JAR, so without an {@code <edition>}, a JAR implies it. */
+    @Test
+    void withoutAnEditionAJarDistributionIsEmbedded() {
+        DistributionCoord jarUrl = url("https://repo1.maven.org/maven2/org/glassfish/main/extras/"
+                + "glassfish-embedded-all/9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar");
+        DistributionCoord jarCoordinates = new DistributionCoord();
+        jarCoordinates.set("org.glassfish.main.extras:glassfish-embedded-web:8.0.5:jar");
+        DistributionCoord typedUrl = url("https://example.org/download?id=123");
+        typedUrl.setType("jar");
+
+        assertThat(Edition.of(null, jarUrl), is(Edition.EMBEDDED));
+        assertThat(Edition.of(" ", jarCoordinates), is(Edition.EMBEDDED));
+        assertThat(Edition.of(null, typedUrl), is(Edition.EMBEDDED));
+    }
+
+    @Test
+    void withoutAnEditionAnythingElseIsFull() {
+        DistributionCoord version = new DistributionCoord();
+        version.set("9.0.0-M4");
+
+        assertThat(Edition.of(null, null), is(Edition.FULL));
+        assertThat(Edition.of(null, new DistributionCoord()), is(Edition.FULL));
+        assertThat(Edition.of(null, version), is(Edition.FULL));
+        assertThat(Edition.of("", url("https://download.eclipse.org/ee4j/glassfish/"
+                + "glassfish-8.0.6-SNAPSHOT-nightly.zip")), is(Edition.FULL));
+    }
+
+    /** An explicit edition wins, also over a JAR, which {@code Stager.checkEdition} then refuses. */
+    @Test
+    void anExplicitEditionWins() {
+        DistributionCoord jarUrl = url("https://example.org/glassfish-embedded-all.jar");
+
+        assertThat(Edition.of("web", jarUrl), is(Edition.WEB));
+        assertThat(Edition.of("embedded-web", jarUrl), is(Edition.EMBEDDED_WEB));
+    }
+
+    private static DistributionCoord url(String url) {
+        DistributionCoord distribution = new DistributionCoord();
+        distribution.setUrl(url);
+        return distribution;
     }
 }

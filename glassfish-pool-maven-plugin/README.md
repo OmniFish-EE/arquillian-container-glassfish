@@ -149,10 +149,10 @@ build isn't running tests there's no reason to pay for a pool.
 
 | Parameter         | Property               | Default                          | Notes                                                                  |
 | ----------------- | ---------------------- | -------------------------------- | ---------------------------------------------------------------------- |
-| `edition`         | `gf.pool.edition`      | `full`                           | `full` or `web`, a `domain1` per slot, or `embedded` or `embedded-web`, GlassFish Embedded, a child JVM per deployment, or in the test JVM. See *Running tests on GlassFish Embedded*. |
+| `edition`         | `gf.pool.edition`      | `full`, or `embedded` for a JAR  | `full` or `web`, a `domain1` per slot, or `embedded` or `embedded-web`, GlassFish Embedded, a child JVM per deployment, or in the test JVM. Without one, a JAR `distribution` runs on `embedded`, and anything else on `full`. See *Running tests on GlassFish Embedded*. |
 | `version`         | `gf.pool.version`      | (none)                           | The GlassFish version, for the artifact `<edition>` names. `<distribution>` overrides it, and with `<poolSource>`, it doesn't apply. |
 | `embeddedMode`    | `gf.pool.embeddedMode` | `command-line`                   | How GlassFish Embedded starts on an Embedded edition: `command-line`, a child JVM per deployment or run, or `in-process`, in the JVM that asks: the test JVM, or for `run`, Maven's. See *GlassFish Embedded in the test JVM* and *In Maven's JVM*. `full` and `web` ignore it. |
-| `distribution`    | (nested `<distribution>`) | (none)                        | Optional GAV of a GlassFish dist to resolve and unpack into `stageDir`, overriding `<version>`. Only `<version>` is required; `groupId`/`artifactId`/`type` default to the artifact of `<edition>`, `org.glassfish.main.distributions`/`glassfish`/`zip` by default. |
+| `distribution`    | `gf.pool.distribution` | (none)                           | Optional GAV of a GlassFish dist to resolve and unpack into `stageDir`, overriding `<version>`. Only `<version>` is required; `groupId`/`artifactId`/`type` default to the artifact of `<edition>`, `org.glassfish.main.distributions`/`glassfish`/`zip` by default. Or a `<url>` to download a ZIP, or GlassFish Embedded's JAR, from; a blank one is left out. Also takes text: a version, `groupId:artifactId:version[:type[:classifier]]`, or a URL, so `-Dgf.pool.distribution=https://…/glassfish-8.0.6-SNAPSHOT-nightly.zip` runs a pom that doesn't configure `<distribution>` on that nightly. See *GlassFish from a URL* in the [GlassFish Maven Plugin](../glassfish-maven-plugin/README.md#glassfish-from-a-url). |
 | `stageDir`        | `gf.pool.stageDir`     | `target/dist`, see *Defaults*    | Where the dist zip is unpacked.                                        |
 | `unpackSkip`      | `gf.pool.unpack.skip`  | `false`                          | Skip the unpack — assume `poolSource` already points at a staged install. |
 | `overlays`        | (nested `<overlays>`)  | (empty)                          | Artifacts copied into `overlayTargetDir` after unpack. See *Overlays*.  |
@@ -183,7 +183,7 @@ What every slot gets besides its ports. See [Slot setup](#slot-setup).
 ## Staging behaviour
 
 The plugin uses Aether to resolve `<distribution>` through your usual
-repositories and unpacks it under `<stageDir>`
+repositories, or downloads it from its `<url>`, and unpacks it under `<stageDir>`
 (default `${project.build.directory}/dist`) before provisioning runs.
 Overlays are copied, trusted certificates imported and source commands run
 after the unpack. A marker file records a fingerprint of all of that, so
@@ -765,8 +765,9 @@ own, as `run` loads it in Maven's JVM.
   When the container stops, GlassFish stops, is disposed of, and its runtime
   shuts down, so a test JVM that failsafe reuses can boot it again. Then the
   slot is released.
-- **What the extension gives failsafe,** when `<edition>` and
-  `<embeddedMode>` are in the plugin's configuration, or properties:
+- **What the extension gives failsafe,** when `<edition>`, or without one,
+  a JAR `<distribution>`, and `<embeddedMode>` are in the plugin's
+  configuration, or properties:
   GlassFish's module options, at the end of the `argLine`:
   `@{gf.pool.embeddedJvmOptions}`, which `up` sets. Without an `argLine` of
   its own, failsafe's takes the `argLine` property, as jacoco and

@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -248,9 +249,15 @@ public final class GlassFishStaging {
     /**
      * Where staging copies the GlassFish Embedded JAR {@code jar}:
      * {@code stageDir/<artifactId>-<version>[-<classifier>].jar}, whatever
-     * the file in the local repository is called, as for a snapshot.
+     * the file in the local repository is called, as for a snapshot. One
+     * from a URL is named after the URL's file name, with {@code .jar} added
+     * when it lacks it.
      */
     public static Path stagedJar(Path stageDir, ArtifactCoord jar) {
+        if (fromUrl(jar)) {
+            String name = ((DistributionCoord) jar).fileName();
+            return stageDir.resolve(name.toLowerCase(Locale.ROOT).endsWith(".jar") ? name : name + ".jar");
+        }
         String classifier = (jar.getClassifier() == null || jar.getClassifier().isEmpty()) ? ""
                 : "-" + jar.getClassifier();
         return stageDir.resolve(jar.getArtifactId() + "-" + jar.getVersion() + classifier + ".jar");
@@ -307,11 +314,16 @@ public final class GlassFishStaging {
      * default truststore is found from it. Zips and jars are identified by
      * size and modification time, so a rebuilt one counts as changed.
      * Certificates are small, so their content counts, whatever their
-     * timestamps.
+     * timestamps. A distribution from a URL also counts its type, which the
+     * URL's file name or {@code <type>} gives, and its file, whose directory
+     * a download's content names.
      */
     private static String fingerprint(StageSpec spec, Path zip, ArtifactResolver resolver) throws IOException {
         List<String> inputs = new ArrayList<>();
-        inputs.add("distribution " + spec.distribution().toGav() + " " + identity(zip));
+        ArtifactCoord distribution = spec.distribution();
+        String download = fromUrl(distribution)
+                ? " as " + distribution.getType() + " from " + zip.toAbsolutePath().normalize() : "";
+        inputs.add("distribution " + distribution.toGav() + download + " " + identity(zip));
         inputs.add("home " + spec.home());
         if (!spec.overlaySkip() && !spec.overlays().isEmpty()) {
             inputs.add("overlays into " + spec.overlayTargetDir());
@@ -340,6 +352,11 @@ public final class GlassFishStaging {
         }
 
         return sha256(String.join("\n", inputs).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Whether {@code distribution} comes from a URL, rather than from Maven coordinates. */
+    private static boolean fromUrl(ArtifactCoord distribution) {
+        return distribution instanceof DistributionCoord && ((DistributionCoord) distribution).hasUrl();
     }
 
     private static String identity(Path file) throws IOException {

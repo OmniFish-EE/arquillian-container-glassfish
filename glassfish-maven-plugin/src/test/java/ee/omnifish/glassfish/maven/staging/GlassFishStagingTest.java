@@ -511,6 +511,25 @@ class GlassFishStagingTest {
         assertThat(Files.exists(stage.resolve("org")), is(false));
     }
 
+    /** One from a URL is named after the URL's file name, as the JAR that a URL without one gives is. */
+    @Test
+    void anEmbeddedJarFromAUrlIsCopiedUnderItsFileName(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        DistributionCoord fromUrl = new DistributionCoord();
+        fromUrl.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
+                + "glassfish-embedded-all-9.0.0-M4.jar");
+        DistributionCoord typed = new DistributionCoord();
+        typed.setUrl("https://example.org/download?id=123");
+        typed.setType("jar");
+
+        GlassFishStaging.stage(new StageSpec(stage, fromUrl, false, null, null, List.of(), false), coord -> jar);
+
+        assertThat(Files.readAllBytes(stage.resolve("glassfish-embedded-all-9.0.0-M4.jar")),
+                equalTo(Files.readAllBytes(jar)));
+        assertThat(GlassFishStaging.stagedJar(stage, typed), equalTo(stage.resolve("download.jar")));
+    }
+
     @Test
     void aRebuiltEmbeddedJarIsCopiedAgain(@TempDir Path tmp) throws IOException {
         Path jar = zip(tmp, "build-1");
