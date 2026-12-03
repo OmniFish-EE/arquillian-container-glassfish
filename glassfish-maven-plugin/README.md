@@ -246,7 +246,7 @@ From there on, it's staged as an artifact the coordinates name would be.
   `<version>` or `<classifier>` in the same `<distribution>` fails the build.
 - **`http`, `https` or `file`:** a `file:` URL, such as one to a GlassFish
   you just built, is used where it is, without installing it into a Maven
-  repository.
+  repository. It can't point into `stageDir`, which staging empties.
 
 An `http` or `https` URL is downloaded into `.cache/glassfish-maven-plugin`
 in the local repository, which `mvn clean` leaves alone, and which builds
@@ -256,14 +256,17 @@ share:
   `ETag` and `Last-Modified` it sent before. When it didn't, the cached copy
   is used, and the staged install is left alone. A new nightly is downloaded
   and staged afresh.
+- Redirects are followed, except from `https` to `http`. The `ETag` and
+  `Last-Modified` go only to the file that sent them, so a URL that now
+  redirects to another file downloads that one in full.
 - Every module of a build gets the bytes the build got first, also while
-  another build downloads a newer nightly. The cache keeps the latest
-  download, and the one before it.
+  other builds download newer nightlies. The cache keeps the latest
+  download, and every one that a running build uses; it removes the others.
 - A download that isn't a ZIP or a JAR, such as an error page, or that
   breaks off, fails the build, and leaves the cached copy as it was.
 - Offline (`-o`), the cached copy is used. Without one, the build fails.
-- Maven's proxy settings apply, `nonProxyHosts` included, but credentials
-  for a proxy aren't sent.
+- Maven's proxy settings apply, `nonProxyHosts` included, also to each
+  redirect, but credentials for a proxy aren't sent.
 
 ## Staging behaviour
 
@@ -519,7 +522,7 @@ the same, also from a clean checkout.
   when a server of the domain still runs afterwards. A domain that doesn't
   run is fine, also when another server answers on its admin port: `stop`
   leaves that server alone. `stop` doesn't provision, so it also stops a
-  domain after the pom changed.
+  domain after the pom changed, also to an Embedded edition, or to a JAR.
 - **After `mvn clean`**, which deletes the install while the domain runs from
   it, with `config/pid`, `asadmin` and the staging marker, `stop` finds the
   servers by their command line: those of a domain in any install in

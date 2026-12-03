@@ -211,6 +211,8 @@ public final class GlassFishStaging {
                     + "the stage directory elsewhere.");
         }
 
+        requireOutside(zip, stageDir, gav);
+
         // A marker without a fingerprint claims the directory, so a staging
         // interrupted from here on is redone by the next run.
         Files.createDirectories(stageDir);
@@ -232,6 +234,18 @@ public final class GlassFishStaging {
             commandRunner.run(spec.home(), spec.commands());
         }
         writeMarker(marker, gav, spec.home(), fingerprint);
+    }
+
+    /**
+     * Fail when {@code source}, the distribution's file, lies in
+     * {@code stageDir}, which staging is about to empty: as a {@code file:}
+     * URL to a JAR staged there before can give it.
+     */
+    private static void requireOutside(Path source, Path stageDir, String gav) throws IOException {
+        if (Files.isDirectory(stageDir) && source.toRealPath().startsWith(stageDir.toRealPath())) {
+            throw new IOException(gav + " is in " + stageDir + ", which staging empties to stage it afresh. Move it "
+                    + "elsewhere, or point the stage directory elsewhere.");
+        }
     }
 
     /**

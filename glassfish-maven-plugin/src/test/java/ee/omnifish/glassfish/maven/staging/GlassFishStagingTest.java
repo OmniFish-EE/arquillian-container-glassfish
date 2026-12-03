@@ -530,6 +530,24 @@ class GlassFishStagingTest {
         assertThat(GlassFishStaging.stagedJar(stage, typed), equalTo(stage.resolve("download.jar")));
     }
 
+    /** Staging afresh empties the stage directory, so a source in it would be gone before it's copied. */
+    @Test
+    void aSourceInTheStageDirectoryFailsAndIsKept(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        GlassFishStaging.stage(embeddedSpec(stage, CertImport.NONE), coord -> jar);
+        Path staged = stage.resolve("glassfish-embedded-all-9.0.0.jar");
+        DistributionCoord fromStage = new DistributionCoord();
+        fromStage.setUrl(staged.toUri().toString());
+
+        IOException e = assertThrows(IOException.class, () -> GlassFishStaging.stage(
+                new StageSpec(stage, fromStage, false, null, null, List.of(), false), coord -> staged));
+
+        assertThat(e.getMessage(), equalTo(staged.toUri() + " is in " + stage + ", which staging empties to stage it "
+                + "afresh. Move it elsewhere, or point the stage directory elsewhere."));
+        assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
+    }
+
     @Test
     void aRebuiltEmbeddedJarIsCopiedAgain(@TempDir Path tmp) throws IOException {
         Path jar = zip(tmp, "build-1");

@@ -14,7 +14,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
 import java.util.Properties;
 
 import org.apache.maven.plugin.AbstractMojo;
@@ -321,6 +320,22 @@ abstract class AbstractStagingMojo extends AbstractMojo {
      * @return the install root, or {@code null} when it isn't known
      */
     protected Path installRoot() throws MojoExecutionException {
+        Path known = knownInstallRoot();
+        if (known != null) {
+            return known;
+        }
+
+        return spec(new Stager(repoSystem, repoSession, remoteRepos, getLog())).home();
+    }
+
+    /**
+     * The install that's there whatever the distribution says: {@code home},
+     * else the one staged in {@code stageDir}, as its marker records it, else
+     * one there whose server runs.
+     *
+     * @return the install root, or {@code null} when none is
+     */
+    protected Path knownInstallRoot() {
         if (home != null) {
             return home.toPath();
         }
@@ -328,12 +343,8 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         if (staged != null) {
             return staged;
         }
-        Optional<GlassFishDomain> running = GlassFishDomain.runningIn(stageDir().toPath());
-        if (running.isPresent()) {
-            return running.get().home();
-        }
 
-        return spec(new Stager(repoSystem, repoSession, remoteRepos, getLog())).home();
+        return GlassFishDomain.runningIn(stageDir().toPath()).map(GlassFishDomain::home).orElse(null);
     }
 
     /**

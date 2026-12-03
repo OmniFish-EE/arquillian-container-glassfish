@@ -11,6 +11,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -26,7 +27,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -54,6 +60,12 @@ class DistributionDownloadTest {
     /** Redirects to {@link #NIGHTLY}. */
     private static final String MOVED = "/moved/glassfish-8.0.6-SNAPSHOT-nightly.zip";
 
+    /** Redirects to what a test says. */
+    private static final String LATEST = "/latest/glassfish.zip";
+
+    /** Another build, which a test serves. */
+    private static final String OTHER = "/nightly/glassfish-8.0.6-SNAPSHOT-other.zip";
+
     private static final ArtifactResolver NO_ARTIFACTS = coord -> {
         throw new AssertionError("resolved " + coord.toGav());
     };
@@ -62,6 +74,12 @@ class DistributionDownloadTest {
     Path tmp;
 
     private final RecordingLog log = new RecordingLog();
+
+    /** What names the process that each build's session stands for. */
+    private final Map<SessionData, String> owners = new IdentityHashMap<>();
+
+    /** The builds that ended, whose leases no longer count. */
+    private final Set<String> ended = new HashSet<>();
 
     private Nightly server;
 
@@ -136,20 +154,53 @@ class DistributionDownloadTest {
         assertThat(server.requests, contains(NIGHTLY, NIGHTLY + " if \"a\""));
     }
 
+    /** Versions that no running build uses go, once the builds that used them ended. */
     @Test
-    void aNewerDownloadKeepsTheOneItReplacedAndRemovesOlderOnes() throws Exception {
-        Path a = download(new DefaultSessionData()).resolve(url(NIGHTLY));
+    void aVersionNoRunningBuildUsesIsRemoved() throws Exception {
+        SessionData first = new DefaultSessionData();
+        SessionData second = new DefaultSessionData();
+        Path a = download(first).resolve(url(NIGHTLY));
         server.change(zip("glassfish8", "nightly B"), "\"b\"");
-        Path b = download(new DefaultSessionData()).resolve(url(NIGHTLY));
+        Path b = download(second).resolve(url(NIGHTLY));
+        end(first);
+        end(second);
         server.change(zip("glassfish8", "nightly C"), "\"c\"");
 
         Path c = download(new DefaultSessionData()).resolve(url(NIGHTLY));
 
         assertThat(Files.exists(a), is(false));
-        assertThat(Files.exists(b), is(true));
-        assertThat(Files.exists(c), is(true));
+        assertThat(Files.exists(b), is(false));
         assertThat(entries(c.getParent().getParent()), containsInAnyOrder(".lock", "download.properties",
-                b.getParent().getFileName().toString(), c.getParent().getFileName().toString()));
+                c.getParent().getFileName().toString()));
+    }
+
+    /**
+     * A running build keeps the version it pinned, however many newer ones
+     * other builds download meanwhile, and its next module still reads it.
+     */
+    @Test
+    void aRunningBuildsVersionSurvivesNewerDownloads() throws Exception {
+        SessionData running = new DefaultSessionData();
+        byte[] a = server.body;
+        Path pinned = download(running).resolve(url(NIGHTLY));
+        for (String build : List.of("B", "C", "D")) {
+            server.change(zip("glassfish8", "nightly " + build), "\"" + build + "\"");
+            SessionData other = new DefaultSessionData();
+            download(other).resolve(url(NIGHTLY));
+            end(other);
+        }
+
+        Path nextModules = download(running).resolve(url(NIGHTLY));
+
+        assertThat(nextModules, equalTo(pinned));
+        assertThat(Files.readAllBytes(nextModules), equalTo(a));
+        assertThat(entries(pinned.getParent().getParent()), hasSize(4));
+
+        end(running);
+        server.change(zip("glassfish8", "nightly E"), "\"E\"");
+        download(new DefaultSessionData()).resolve(url(NIGHTLY));
+
+        assertThat(Files.exists(pinned), is(false));
     }
 
     /** A server whose validators change while its bytes don't, or that sends none, doesn't re-stage. */
@@ -167,12 +218,90 @@ class DistributionDownloadTest {
         assertThat(server.requests, contains(NIGHTLY, NIGHTLY + " if \"a\"", NIGHTLY + " if \"a2\""));
     }
 
+    /** A lease names its process by its id and its start, so a process with the id used again doesn't count. */
+    @Test
+    void aLeaseCountsForTheProcessThatTookIt() {
+        ProcessHandle self = ProcessHandle.current();
+        String id = DistributionDownload.processId(self);
+
+        assertThat(DistributionDownload.isRunning(id), is(true));
+        assertThat(DistributionDownload.isRunning(String.valueOf(self.pid())), is(true));
+        assertThat(DistributionDownload.isRunning(self.pid() + "-1"), is(false));
+        assertThat(DistributionDownload.isRunning("not-a-pid"), is(false));
+    }
+
     @Test
     void aRedirectIsFollowed() throws Exception {
         Path file = download(new DefaultSessionData()).resolve(url(MOVED));
 
         assertThat(Files.readAllBytes(file), equalTo(server.body));
         assertThat(server.requests, contains(MOVED, NIGHTLY));
+    }
+
+    /** The validators go to the resource that sent them, not to the URL that redirects to it. */
+    @Test
+    void aLaterBuildAsksTheResourceARedirectLeadsTo() throws Exception {
+        Path first = download(new DefaultSessionData()).resolve(url(MOVED));
+
+        Path second = download(new DefaultSessionData()).resolve(url(MOVED));
+
+        assertThat(second, equalTo(first));
+        assertThat(server.requests, contains(MOVED, NIGHTLY, MOVED, NIGHTLY + " if \"a\""));
+    }
+
+    /**
+     * Two resources may share an ETag, as one made of a file's size and time
+     * does, so a URL that now redirects to another resource gets that one in
+     * full: its validators would make it answer a 304 for the other bytes.
+     */
+    @Test
+    void aRedirectToAnotherResourceGetsItInFullAlsoWithTheSameETag() throws Exception {
+        byte[] other = zip("glassfish8", "nightly O");
+        server.serve(OTHER, other, "\"a\"");
+        server.redirect(LATEST, NIGHTLY);
+        Path first = download(new DefaultSessionData()).resolve(url(LATEST));
+        server.redirect(LATEST, OTHER);
+
+        Path second = download(new DefaultSessionData()).resolve(url(LATEST));
+
+        assertThat(Files.readAllBytes(first), equalTo(server.body));
+        assertThat(Files.readAllBytes(second), equalTo(other));
+        assertThat(server.requests, contains(LATEST, NIGHTLY, LATEST, OTHER));
+    }
+
+    /** Each hop goes through the client, and so the proxy, for its own URL, as nonProxyHosts may tell them apart. */
+    @Test
+    void eachHopOfARedirectGetsTheClientForItsUrl() throws Exception {
+        List<URI> asked = Collections.synchronizedList(new ArrayList<>());
+        DistributionDownload download = new DistributionDownload(cache(), false, new DefaultSessionData(), uri -> {
+            asked.add(uri);
+            return DistributionDownload.client(null);
+        }, "build", owner -> true, log);
+
+        download.resolve(url(MOVED));
+
+        assertThat(asked, contains(server.uri(MOVED), server.uri(NIGHTLY)));
+    }
+
+    @Test
+    void aRedirectLoopFails() {
+        server.redirect(LATEST, LATEST);
+
+        IOException e = assertThrows(IOException.class,
+                () -> download(new DefaultSessionData()).resolve(url(LATEST)));
+
+        assertThat(e.getMessage(), equalTo("Downloading " + server.uri(LATEST) + " failed: more than 10 redirects"));
+    }
+
+    @Test
+    void aRedirectToAnotherSchemeFails() {
+        server.redirect(LATEST, "ftp://example.org/glassfish.zip");
+
+        IOException e = assertThrows(IOException.class,
+                () -> download(new DefaultSessionData()).resolve(url(LATEST)));
+
+        assertThat(e.getMessage(), equalTo("Downloading " + server.uri(LATEST) + " failed: " + server.uri(LATEST)
+                + " redirects to ftp://example.org/glassfish.zip, which isn't http or https"));
     }
 
     @Test
@@ -265,14 +394,25 @@ class DistributionDownloadTest {
         stager.stage(spec);
     }
 
+    /** A download for the build of {@code session}, which stands for a process of its own. */
     private DistributionDownload download(SessionData session) {
-        return new DistributionDownload(cache(), false, session, uri -> DistributionDownload.client(null), log);
+        return new DistributionDownload(cache(), false, session, uri -> DistributionDownload.client(null),
+                owner(session), owner -> !ended.contains(owner), log);
     }
 
     private DistributionDownload offline(SessionData session) {
         return new DistributionDownload(cache(), true, session, uri -> {
             throw new AssertionError("asked " + uri + " offline");
-        }, log);
+        }, owner(session), owner -> !ended.contains(owner), log);
+    }
+
+    private String owner(SessionData session) {
+        return owners.computeIfAbsent(session, build -> "build" + (owners.size() + 1));
+    }
+
+    /** End the build of {@code session}, as its process would. */
+    private void end(SessionData session) {
+        ended.add(owner(session));
     }
 
     private Path cache() {
@@ -307,13 +447,19 @@ class DistributionDownloadTest {
     /**
      * Serves a nightly at {@link #NIGHTLY}, which a test changes, with an
      * {@code ETag}, and answers a request that has the current one with a
-     * {@code 304}. {@link #MOVED} redirects to it; anything else is missing.
+     * {@code 304}, as it does for the other resources a test serves.
+     * {@link #MOVED} redirects to it, and a test may redirect other paths;
+     * anything else is missing.
      */
     private static final class Nightly {
 
         final List<String> requests = Collections.synchronizedList(new ArrayList<>());
 
         private final HttpServer server;
+
+        private final Map<String, String> redirects = new ConcurrentHashMap<>(Map.of(MOVED, NIGHTLY));
+
+        private final Map<String, Resource> others = new ConcurrentHashMap<>();
 
         volatile byte[] body;
 
@@ -332,6 +478,14 @@ class DistributionDownloadTest {
             this.etag = etag;
         }
 
+        void serve(String path, byte[] body, String etag) {
+            others.put(path, new Resource(body, etag));
+        }
+
+        void redirect(String path, String location) {
+            redirects.put(path, location);
+        }
+
         URI uri(String path) {
             return URI.create("http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort()
                     + path);
@@ -345,17 +499,19 @@ class DistributionDownloadTest {
             String path = exchange.getRequestURI().getPath();
             String ifNoneMatch = exchange.getRequestHeaders().getFirst("If-None-Match");
             requests.add(path + ((ifNoneMatch == null) ? "" : " if " + ifNoneMatch));
+            Resource other = others.get(path);
+            byte[] sent = (other != null) ? other.body : body;
+            String sentEtag = (other != null) ? other.etag : etag;
             try {
-                if (path.equals(MOVED)) {
-                    exchange.getResponseHeaders().set("Location", NIGHTLY);
+                if (redirects.containsKey(path)) {
+                    exchange.getResponseHeaders().set("Location", redirects.get(path));
                     exchange.sendResponseHeaders(302, -1);
-                } else if (!path.equals(NIGHTLY)) {
+                } else if (!path.equals(NIGHTLY) && other == null) {
                     exchange.sendResponseHeaders(404, -1);
-                } else if (etag.equals(ifNoneMatch)) {
+                } else if (sentEtag.equals(ifNoneMatch)) {
                     exchange.sendResponseHeaders(304, -1);
                 } else {
-                    byte[] sent = body;
-                    exchange.getResponseHeaders().set("ETag", etag);
+                    exchange.getResponseHeaders().set("ETag", sentEtag);
                     exchange.sendResponseHeaders(200, sent.length);
                     try (OutputStream out = exchange.getResponseBody()) {
                         out.write(sent);
@@ -364,6 +520,18 @@ class DistributionDownloadTest {
             } finally {
                 exchange.close();
             }
+        }
+    }
+
+    /** What the server serves at a path of a test's. */
+    private static final class Resource {
+
+        final byte[] body;
+        final String etag;
+
+        Resource(byte[] body, String etag) {
+            this.body = body;
+            this.etag = etag;
         }
     }
 }
