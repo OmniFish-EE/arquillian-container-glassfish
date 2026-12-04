@@ -17,8 +17,8 @@ def pom = new File(basedir, 'pom.xml').text
 def pluginVersion = (pom =~ /<artifactId>glassfish-maven-plugin<\/artifactId>\s*<version>([^<]+)</)[0][1]
 def glassfishVersion = (pom =~ /<edition>web<\/edition>\s*<version>([^<]+)</)[0][1]
 
-// What this build resolved, served the way a download site serves them, with an ETag, and a 304 for a request that
-// has the current one.
+// What this build resolved, served the way a download site serves them. A request that asks whether the file changed
+// is recorded as such.
 def repository = new File(localRepositoryPath.toString())
 def zipPath = "/nightly/web-${glassfishVersion}.zip".toString()
 def jarPath = "/maven2/glassfish-embedded-all-${glassfishVersion}.jar".toString()
@@ -34,15 +34,13 @@ server.createContext('/') { exchange ->
     try {
         def path = exchange.requestURI.path
         def file = files[path]
-        def etag = (file == null) ? null : "\"${file.length()}-${file.lastModified()}\"".toString()
-        def ifNoneMatch = exchange.requestHeaders.getFirst('If-None-Match')
-        requests << path + ((ifNoneMatch == null) ? '' : ' if ' + ((ifNoneMatch == etag) ? 'current' : ifNoneMatch))
+        def headers = exchange.requestHeaders
+        def conditional = headers.containsKey('If-None-Match') || headers.containsKey('If-Modified-Since')
+        requests << path + (conditional ? ' if changed' : '')
         if (file == null) {
             exchange.sendResponseHeaders(404, -1)
-        } else if (ifNoneMatch == etag) {
-            exchange.sendResponseHeaders(304, -1)
         } else {
-            exchange.responseHeaders.set('ETag', etag)
+            exchange.responseHeaders.set('ETag', "\"${file.length()}-${file.lastModified()}\"".toString())
             exchange.sendResponseHeaders(200, file.length())
             exchange.responseBody.withStream { out -> file.withInputStream { out << it } }
         }
@@ -76,21 +74,28 @@ def properties = { File file ->
     properties
 }
 def marker = new File(basedir, 'target/dist/.staging-glassfish.properties')
-def cacheOf = { String url ->
+// Where a build that runs in root downloads url to.
+def downloadOf = { File root, String url ->
     def sha256 = MessageDigest.getInstance('SHA-256').digest(url.getBytes('UTF-8')).encodeHex().toString()
-    new File(repository, ".cache/glassfish-maven-plugin/${sha256}")
+    new File(root, "target/glassfish-downloads/${sha256}/${url.substring(url.lastIndexOf('/') + 1)}")
 }
 try {
-    // 1. The Web ZIP from a URL, which wins over the version: downloaded, and staged afresh from it.
+    // 1. The Web ZIP from a URL, which wins over the version: downloaded into the target of the directory Maven runs
+    // in, and staged afresh from it.
     def first = maven(basedir, 'url', ["-Dprovision.url=${zipUrl}".toString(), 'glassfish:provision'])
     assert first.contains("Downloading ${zipUrl}")
     assert first.contains("Unpacking ${zipUrl} to ")
     assert properties(marker).getProperty('distribution') == zipUrl
+    def zipDownload = downloadOf(basedir, zipUrl)
+    assert zipDownload.size() == files[zipPath].size()
+    def downloaded = zipDownload.lastModified()
     def staged = marker.text
 
-    // 2. Again: the server answers the ETag with a 304, and the install isn't staged again.
+    // 2. Again: downloaded again, and with the same bytes, the earlier file stays, so the install isn't staged again.
     def second = maven(basedir, 'url-again', ["-Dprovision.url=${zipUrl}".toString(), 'glassfish:provision'])
-    assert second.contains("${zipUrl} is unchanged, using the cached copy")
+    assert second.contains("Downloading ${zipUrl}")
+    assert second.contains(', unchanged since an earlier build downloaded it')
+    assert zipDownload.lastModified() == downloaded
     assert !second.contains('Unpacking')
     assert marker.text == staged
 
@@ -98,19 +103,21 @@ try {
     // name, which the pool's description of what its slots run names.
     def pool = maven(basedir, 'pool-url', ["-Dgf.pool.distribution=${jarUrl}".toString(), 'glassfish-pool:provision'])
     assert pool.contains("Downloading ${jarUrl}")
+    assert downloadOf(basedir, jarUrl).file
     def embedded = properties(new File(basedir, 'target/pool/embedded.properties'))
     def jar = new File(basedir, "target/pool-dist/glassfish-embedded-all-${glassfishVersion}.jar")
     assert new File(embedded.getProperty('jar')).canonicalFile == jar.canonicalFile
     assert jar.size() == files[jarPath].size()
 
     // 4. Without a pom, by the text form of <distribution>, through the plugin's full name, which, unlike its
-    // prefix, needs no <pluginGroups>. Both come from the cache the runs above filled. The JAR needs no edition:
-    // only GlassFish Embedded runs it.
+    // prefix, needs no <pluginGroups>. Each downloads into its own directory's target. The JAR needs no edition: only
+    // GlassFish Embedded runs it.
     def goal = "ee.omnifish.glassfish:glassfish-maven-plugin:${pluginVersion}:provision".toString()
     def zipDir = new File(basedir, 'no-pom-zip')
     zipDir.mkdirs()
     def noPomZip = maven(zipDir, 'no-pom-zip', ["-Dglassfish.distribution=${zipUrl}".toString(), goal])
-    assert noPomZip.contains("${zipUrl} is unchanged, using the cached copy")
+    assert noPomZip.contains("Downloading ${zipUrl}")
+    assert downloadOf(zipDir, zipUrl).file
     def install = new File(zipDir, 'target/dist').listFiles().find { it.directory && it.name.startsWith('glassfish') }
     assert install && new File(install, 'glassfish/modules/web-core.jar').file
 
@@ -118,25 +125,14 @@ try {
     jarDir.mkdirs()
     def noPomJar = maven(jarDir, 'no-pom-jar',
             ["-Dglassfish.distribution=${jarUrl}".toString(), goal])
-    assert noPomJar.contains("${jarUrl} is unchanged, using the cached copy")
+    assert noPomJar.contains("Downloading ${jarUrl}")
+    assert downloadOf(jarDir, jarUrl).file
     assert new File(jarDir, "target/dist/glassfish-embedded-all-${glassfishVersion}.jar").file
 
-    // Each build asked once per URL: the first in full, the others whether it changed.
-    assert requests == [zipPath, "${zipPath} if current", jarPath, "${zipPath} if current", "${jarPath} if current"]
-            .collect { it.toString() }
-
-    // Each build leased the version it used, and removed the leases of the builds that ended, whose locks it could
-    // take: only the last build's is left.
-    [zipUrl, jarUrl].each { url ->
-        def dir = cacheOf(url)
-        def version = new File(dir, properties(new File(dir, 'download.properties')).getProperty('sha256'))
-        def leases = version.listFiles().findAll { it.name.startsWith('.lease-') }
-        assert leases.size() == 1 : "${url}: ${leases}"
-    }
+    // Each build downloaded each URL it used once, in full: nothing is kept for later builds to ask about.
+    assert requests == [zipPath, zipPath, jarPath, zipPath, jarPath]
 } finally {
     server.stop(0)
-    // The port, and so the URLs, differ on every run.
-    [zipUrl, jarUrl].each { cacheOf(it).deleteDir() }
 }
 
 true

@@ -274,7 +274,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
     }
 
     private StageSpec stage(CommandRunner commandRunner) throws MojoExecutionException {
-        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, getLog());
+        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog());
         StageSpec spec = spec(stager);
         try {
             stager.stage(spec, commandRunner);
@@ -325,7 +325,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
             return known;
         }
 
-        return spec(new Stager(repoSystem, repoSession, remoteRepos, getLog())).home();
+        return spec(new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog())).home();
     }
 
     /**

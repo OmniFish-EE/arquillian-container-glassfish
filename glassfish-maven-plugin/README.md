@@ -249,28 +249,28 @@ From there on, it's staged as an artifact the coordinates name would be.
   repository. It can't point into `stageDir`, which staging empties, nor
   to a symbolic link there.
 
-An `http` or `https` URL is downloaded into `.cache/glassfish-maven-plugin`
-in the local repository, which `mvn clean` leaves alone, and which builds
-share:
+An `http` or `https` URL is downloaded by every build, once, into
+`target/glassfish-downloads` in the directory Maven runs in. Nothing is kept
+for later builds: a build on a nightly runs on that night's, and a CI job
+that builds once and is torn down has no use for a cache anyway.
 
-- A build asks the server once per URL whether the file changed, with the
-  `ETag` and `Last-Modified` it sent before. When it didn't, the cached copy
-  is used, and the staged install is left alone. A new nightly is downloaded
-  and staged afresh.
-- Redirects are followed, except from `https` to `http`. The `ETag` and
-  `Last-Modified` go only to the file that sent them, so a URL that now
-  redirects to another file downloads that one in full.
-- Every module of a build gets the bytes the build got first, also while
-  other builds download newer nightlies. The cache keeps the latest
-  download, and every one that a running build uses; it removes the others.
-  A build holds a lock on a lease file while it runs, so this also holds for
-  builds in other containers that share the local repository. On a file
-  system without locks, the cache keeps every download.
+- Every module of the build gets the file the build downloaded, also with
+  `-T`.
+- When the download has the bytes of the one an earlier build left, which
+  `mvn clean` didn't remove, that file stays as it is, and so does the
+  staged install. A new nightly is staged afresh.
+- Redirects are followed, except from `https` to `http`.
 - A download that isn't a ZIP or a JAR, such as an error page, or that
-  breaks off, fails the build, and leaves the cached copy as it was.
-- Offline (`-o`), the cached copy is used. Without one, the build fails.
+  breaks off, fails the build, and leaves an earlier build's download as it
+  was.
+- Offline (`-o`), the download an earlier build left is used. Without one,
+  the build fails; a `file:` URL, or Maven coordinates, work offline.
 - Maven's proxy settings apply, `nonProxyHosts` included, also to each
   redirect, but credentials for a proxy aren't sent.
+
+To download once for several builds, or with credentials, download it
+yourself, for instance with the `download-maven-plugin`, and give its
+`file:` URL.
 
 ## Staging behaviour
 

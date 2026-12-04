@@ -10,13 +10,10 @@
  */
 package ee.omnifish.glassfish.maven;
 
-import static java.net.HttpURLConnection.HTTP_NOT_MODIFIED;
 import static java.net.HttpURLConnection.HTTP_OK;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
-import static java.nio.file.StandardOpenOption.CREATE;
-import static java.nio.file.StandardOpenOption.WRITE;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,12 +24,9 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpClient.Redirect;
-import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,15 +35,12 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Properties;
+import java.util.UUID;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
@@ -64,53 +55,33 @@ import ee.omnifish.glassfish.maven.staging.DistributionCoord;
 /**
  * Fetches a {@code <distribution>} that a URL gives, for {@link Stager}: a
  * {@code file:} URL is used where it is, and an {@code http} or
- * {@code https} one is downloaded into a cache in the local repository,
- * {@code .cache/glassfish-maven-plugin}, which survives {@code mvn clean},
- * and which builds share.
+ * {@code https} one is downloaded once per build, into {@link #DIRECTORY} in
+ * the directory Maven runs in. Nothing is kept for later builds, so a build
+ * on a nightly runs on that night's.
  *
  * <p>Each URL has a directory of its own there, named by the SHA-256 of the
- * URL. A download is kept in it under the SHA-256 of its content, and never
- * changes once written. {@code download.properties} names the current one,
- * with the validators the server sent for it, and the resource that sent
- * them. Every resolution of a URL in one Maven invocation returns the same
- * file, since the first one is pinned in the session's data. So finding the
- * install root and unpacking it read the same bytes, also while another
- * Maven downloads a newer nightly. The build leases the version it pinned,
- * through the file system, which builds in other containers share too (see
- * {@link DownloadLeases}). The cache keeps a version for as long as a build
- * holds a lease on it, however many newer ones arrive meanwhile. It removes
- * the others, and the leases of builds that ended.
+ * URL, with its download under the URL's file name. The first resolution of
+ * a URL in a Maven invocation downloads it, and records that in the
+ * session's data, which every module shares, as both plugins do. So every
+ * later one, finding the install root or unpacking it, gets the same file
+ * without asking again. A download with the bytes of the file an earlier
+ * build left, which {@code mvn clean} didn't remove, leaves that file as it
+ * is, modification time included, so the staging's fingerprint doesn't
+ * change, and the install isn't staged again.
  *
- * <p>A build asks the server once per URL, with a conditional GET. A
- * {@code 304}, or a {@code 200} with the same bytes, keeps the current file,
- * modification time included, so the staging's fingerprint doesn't change,
- * and the install isn't staged again. Redirects are followed one hop at a
- * time, each through the proxy for its own host, and the validators go only
- * to the resource that sent them: two resources may share an {@code ETag},
- * so a URL that now redirects elsewhere is downloaded in full. Offline, the
- * current file is used without asking.
+ * <p>Redirects are followed one hop at a time, each through the proxy for its
+ * own host. Offline, the file an earlier build left is used, if there's one.
  *
- * <p>Concurrency: a URL's directory changes only under its lock file, which
- * a Maven in another process takes too, and on a monitor that the copies of
- * this class in every class loader share, as both plugins' realms have one.
+ * <p>Concurrency: the modules of a parallel build download a URL once, under
+ * a monitor that the copies of this class in every class loader share. A
+ * download goes to a file of its own, moved into place once it's whole, so
+ * another Maven in the same directory, which shares its {@code target}, never
+ * reads half of one.
  */
 final class DistributionDownload {
 
-    private static final String CACHE = ".cache/glassfish-maven-plugin";
-
-    /** The record of a URL's current download. */
-    private static final String CURRENT = "download.properties";
-
-    private static final String LOCK_FILE = ".lock";
-
-    private static final String KEY_URL = "url";
-
-    /** The resource the validators came from, after any redirects. */
-    private static final String KEY_RESOURCE = "resource";
-    private static final String KEY_SHA256 = "sha256";
-    private static final String KEY_FILE = "file";
-    private static final String KEY_ETAG = "etag";
-    private static final String KEY_LAST_MODIFIED = "lastModified";
+    /** Where downloads go, in the directory Maven runs in. */
+    static final String DIRECTORY = "target/glassfish-downloads";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
 
@@ -123,164 +94,130 @@ final class DistributionDownload {
 
     private static final List<Integer> REDIRECTS = List.of(301, 302, 303, 307, 308);
 
-    private final Path cacheRoot;
+    private final Path directory;
     private final boolean offline;
-    private final SessionData pins;
+    private final SessionData downloaded;
     private final Function<URI, HttpClient> clients;
-    private final Leases leases;
     private final Log log;
 
     /**
-     * Downloads into the session's local repository, through the proxy its
-     * settings give, unless it's offline, with this JVM's leases.
+     * Downloads into {@code executionRoot}'s {@link #DIRECTORY}, through the
+     * proxy the session's settings give, unless it's offline.
      */
-    DistributionDownload(RepositorySystemSession session, Log log) {
-        this(session.getLocalRepository().getBasedir().toPath().resolve(CACHE), session.isOffline(), session.getData(),
-                uri -> client(proxy(session, uri, log)), new DownloadLeases(), log);
+    DistributionDownload(RepositorySystemSession session, Path executionRoot, Log log) {
+        this(executionRoot.resolve(DIRECTORY), session.isOffline(), session.getData(),
+                uri -> client(proxy(session, uri, log)), log);
     }
 
     /**
      * Package-private for unit tests, which download from a server of their
-     * own, and whose builds lease as processes of their own would.
+     * own.
      *
+     * @param downloaded the session's data, which records what this build downloaded
      * @param clients the client for a URI, through the proxy for its host
      */
-    DistributionDownload(Path cacheRoot, boolean offline, SessionData pins, Function<URI, HttpClient> clients,
-                         Leases leases, Log log) {
-        this.cacheRoot = cacheRoot;
+    DistributionDownload(Path directory, boolean offline, SessionData downloaded, Function<URI, HttpClient> clients,
+                         Log log) {
+        this.directory = directory;
         this.offline = offline;
-        this.pins = pins;
+        this.downloaded = downloaded;
         this.clients = clients;
-        this.leases = leases;
         this.log = log;
     }
 
-    /**
-     * The file {@code distribution}'s URL gives: a {@code file:} URL's own,
-     * else its download, the one this session got first, which this build
-     * leases.
-     */
+    /** The file {@code distribution}'s URL gives: a {@code file:} URL's own, else its download, once per build. */
     Path resolve(DistributionCoord distribution) throws IOException {
         URI uri = URI.create(distribution.getUrl());
         if ("file".equalsIgnoreCase(uri.getScheme())) {
             return localFile(uri);
         }
 
-        String pin = DistributionDownload.class.getName() + ":" + uri;
-        Object pinned = pins.get(pin);
-        if (pinned != null) {
-            return (Path) pinned;
+        Path file = directory.resolve(hex(sha256().digest(uri.toString().getBytes(UTF_8))))
+                .resolve(distribution.fileName()).toAbsolutePath().normalize();
+        // An interned string, of which the JVM keeps one, which every class loader's copy of this class shares.
+        String key = (DistributionDownload.class.getName() + ":" + file).intern();
+        synchronized (key) {
+            if (downloaded.get(key) == null) {
+                fetch(uri, file);
+                downloaded.set(key, file);
+            }
         }
 
-        return withLock(cacheRoot.resolve(sha256(uri.toString().getBytes(UTF_8))), dir -> {
-            // Another module of this build may have fetched it meanwhile.
-            Object fetched = pins.get(pin);
-            if (fetched != null) {
-                return (Path) fetched;
-            }
-
-            Path file = fetch(uri, dir, distribution.fileName());
-            leases.take(file.getParent());
-            pins.set(pin, file);
-            prune(dir, file);
-            return file;
-        });
+        return file;
     }
 
-    /** The current download of {@code uri}, after asking its server, unless offline. Runs under the lock. */
-    private Path fetch(URI uri, Path dir, String fileName) throws IOException {
-        Properties current = readCurrent(dir);
-        Path currentFile = currentFile(dir, current);
+    /** Download {@code uri} to {@code file}, or offline, use the one an earlier build left there. */
+    private void fetch(URI uri, Path file) throws IOException {
         if (offline) {
-            if (currentFile == null) {
-                throw new IOException("Offline, and " + uri + " wasn't downloaded before; build once online");
+            if (!Files.isRegularFile(file)) {
+                throw new IOException("Offline, and no earlier build left a download of " + uri + " in " + directory
+                        + "; build online, or give a file: URL or Maven coordinates");
             }
-            log.info("Offline, using the cached copy of " + uri);
-            return currentFile;
+            log.info("Offline, using " + file + ", which an earlier build downloaded from " + uri);
+            return;
         }
 
-        HttpResponse<InputStream> response = get(uri, (currentFile == null) ? null : current);
+        HttpResponse<InputStream> response = get(uri);
         try (InputStream body = response.body()) {
-            if (response.statusCode() == HTTP_NOT_MODIFIED && currentFile != null) {
-                log.info(uri + " is unchanged, using the cached copy");
-                return currentFile;
-            }
             if (response.statusCode() != HTTP_OK) {
                 throw new IOException("Downloading " + uri + " failed: HTTP " + response.statusCode());
             }
 
-            return download(uri, response, body, dir, fileName, currentFile);
+            download(uri, response, body, file);
         }
     }
 
     /**
-     * Download {@code body} next to the current file, and keep it, unless
-     * it has the current file's bytes, which then stays as it is. Anything
+     * Download {@code body} to {@code file}, unless it has the bytes of the
+     * file an earlier build left there, which then stays as it is. Anything
      * but a ZIP, as which a JAR counts too, fails, as for an error page or a
-     * cut-off download, and leaves the current file as it was.
+     * cut-off download, and leaves {@code file} as it was.
      */
-    private Path download(URI uri, HttpResponse<InputStream> response, InputStream body, Path dir, String fileName,
-                          Path currentFile) throws IOException {
+    private void download(URI uri, HttpResponse<InputStream> response, InputStream body, Path file)
+            throws IOException {
         OptionalLong length = response.headers().firstValueAsLong("Content-Length");
         log.info("Downloading " + uri + (length.isPresent() ? " (" + megabytes(length.getAsLong()) + ")" : ""));
         long start = System.nanoTime();
         MessageDigest digest = sha256();
-        // Under the lock, so no other download writes it; not a temporary file, whose permissions the umask doesn't set.
-        Path part = dir.resolve(fileName + ".part");
+        Files.createDirectories(file.getParent());
+        // Of its own, as another Maven in this directory may download it too; not a temporary file, whose
+        // permissions the umask doesn't set.
+        Path part = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".part");
         try {
-            long size = Files.copy(new DigestInputStream(body, digest), part, REPLACE_EXISTING);
+            long size = Files.copy(new DigestInputStream(body, digest), part);
             if (length.isPresent() && size != length.getAsLong()) {
                 throw new IOException("Downloading " + uri + " failed: it ended after " + size + " of "
                         + length.getAsLong() + " bytes");
             }
             requireZip(uri, part);
 
-            String sha256 = hex(digest.digest());
-            Path file = dir.resolve(sha256).resolve(fileName);
-            if (!Files.isRegularFile(file)) {
-                Files.createDirectories(file.getParent());
-                Files.move(part, file, ATOMIC_MOVE);
-            }
-            writeCurrent(dir, uri, response.uri(), sha256, fileName, response.headers());
-            if (file.equals(currentFile)) {
-                log.info(uri + " is unchanged, using the cached copy");
-                return file;
+            String took = " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds() + " s";
+            if (sameBytes(file, size, digest.digest())) {
+                log.info("Downloaded " + uri + took + ", unchanged since an earlier build downloaded it");
+                return;
             }
 
-            log.info("Downloaded " + uri + " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds() + " s");
-            return file;
+            Files.move(part, file, REPLACE_EXISTING, ATOMIC_MOVE);
+            log.info("Downloaded " + uri + took);
         } finally {
             Files.deleteIfExists(part);
         }
     }
 
     /**
-     * GET {@code uri}, following its redirects one hop at a time: each through
-     * the client for its own host, and so its proxy, and with the validators
-     * of {@code current} only to the resource that sent them. A redirect from
+     * GET {@code uri}, following its redirects one hop at a time, each
+     * through the client for its own host, and so its proxy. A redirect from
      * {@code https} to {@code http} is refused, as the JDK's own following
      * does.
-     *
-     * @param current the record of the current download, or {@code null} without one
      */
-    private HttpResponse<InputStream> get(URI uri, Properties current) throws IOException {
-        String resource = (current == null) ? null : current.getProperty(KEY_RESOURCE);
+    private HttpResponse<InputStream> get(URI uri) throws IOException {
         URI target = uri;
         for (int redirects = 0; ; redirects++) {
-            HttpRequest.Builder request = HttpRequest.newBuilder(target)
+            HttpRequest request = HttpRequest.newBuilder(target)
                     .timeout(ANSWER_TIMEOUT)
-                    .header("User-Agent", USER_AGENT);
-            if (target.toString().equals(resource)) {
-                String etag = current.getProperty(KEY_ETAG);
-                if (etag != null) {
-                    request.header("If-None-Match", etag);
-                }
-                String lastModified = current.getProperty(KEY_LAST_MODIFIED);
-                if (lastModified != null) {
-                    request.header("If-Modified-Since", lastModified);
-                }
-            }
-            HttpResponse<InputStream> response = send(uri, target, request.build());
+                    .header("User-Agent", USER_AGENT)
+                    .build();
+            HttpResponse<InputStream> response = send(uri, target, request);
             Optional<String> location = response.headers().firstValue("Location");
             if (!REDIRECTS.contains(response.statusCode()) || location.isEmpty()) {
                 return response;
@@ -328,75 +265,17 @@ final class DistributionDownload {
         }
     }
 
-    /**
-     * Remove what {@code dir} holds besides {@code file}'s version, the
-     * record, the lock and the versions a build holds a lease on: versions no
-     * build reads any more, and what a download that was cut short left; and
-     * from the versions that stay, the leases of builds that ended. A file
-     * that can't go, as on Windows while another process reads it, goes on a
-     * later resolution.
-     */
-    private void prune(Path dir, Path file) {
-        try (Stream<Path> entries = Files.list(dir)) {
-            for (Path entry : (Iterable<Path>) entries::iterator) {
-                String name = entry.getFileName().toString();
-                if (name.equals(CURRENT) || name.equals(LOCK_FILE)) {
-                    continue;
-                }
-
-                boolean leased = Files.isDirectory(entry) && removeEndedLeases(entry);
-                if (!leased && !entry.equals(file.getParent())) {
-                    deleteTree(entry);
-                }
-            }
-        } catch (IOException e) {
-            log.debug("Could not clean up " + dir + ": " + e);
-        }
-    }
-
-    /**
-     * Remove the leases of builds that ended from {@code version}.
-     *
-     * @return whether a build still holds a lease on it, which it does when
-     *         that can't be told
-     */
-    private boolean removeEndedLeases(Path version) {
-        List<Path> files;
-        try (Stream<Path> entries = Files.list(version)) {
-            files = entries.filter(entry -> entry.getFileName().toString().startsWith(Leases.PREFIX))
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            log.debug("Could not tell whether a build uses " + version + ", so it stays: " + e);
-            return true;
+    /** Whether {@code file} exists, with {@code size} bytes, whose SHA-256 is {@code sha256}. */
+    private static boolean sameBytes(Path file, long size, byte[] sha256) throws IOException {
+        if (!Files.isRegularFile(file) || Files.size(file) != size) {
+            return false;
         }
 
-        boolean held = false;
-        for (Path lease : files) {
-            if (leases.isHeld(lease)) {
-                held = true;
-            } else {
-                try {
-                    Files.deleteIfExists(lease);
-                } catch (IOException e) {
-                    log.debug("Could not remove the ended lease " + lease + ": " + e);
-                }
-            }
+        MessageDigest digest = sha256();
+        try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
         }
-        return held;
-    }
-
-    private void deleteTree(Path root) throws IOException {
-        List<Path> paths;
-        try (Stream<Path> walk = Files.walk(root)) {
-            paths = walk.sorted(Comparator.reverseOrder()).collect(Collectors.toList());
-        }
-        for (Path path : paths) {
-            try {
-                Files.deleteIfExists(path);
-            } catch (IOException e) {
-                log.debug("Could not delete " + path + ", which goes on a later download: " + e);
-            }
-        }
+        return MessageDigest.isEqual(digest.digest(), sha256);
     }
 
     /** {@code uri}'s file, which must exist. */
@@ -421,67 +300,6 @@ final class DistributionDownload {
         } catch (ZipException e) {
             throw new IOException("Downloading " + uri + " failed: it isn't a ZIP or a JAR (" + e.getMessage() + ")",
                     e);
-        }
-    }
-
-    private static Properties readCurrent(Path dir) throws IOException {
-        Properties current = new Properties();
-        Path file = dir.resolve(CURRENT);
-        if (Files.exists(file)) {
-            try (InputStream in = Files.newInputStream(file)) {
-                current.load(in);
-            }
-        }
-        return current;
-    }
-
-    /** The file {@code current} names, or {@code null} without one. */
-    private static Path currentFile(Path dir, Properties current) {
-        String sha256 = current.getProperty(KEY_SHA256);
-        String fileName = current.getProperty(KEY_FILE);
-        if (sha256 == null || fileName == null) {
-            return null;
-        }
-
-        Path file = dir.resolve(sha256).resolve(fileName);
-        return Files.isRegularFile(file) ? file : null;
-    }
-
-    /** Record the current download, through a file moved into place, so a crash can't leave half a record. */
-    private static void writeCurrent(Path dir, URI uri, URI resource, String sha256, String fileName,
-                                     HttpHeaders headers) throws IOException {
-        Properties current = new Properties();
-        current.setProperty(KEY_URL, uri.toString());
-        current.setProperty(KEY_RESOURCE, resource.toString());
-        current.setProperty(KEY_SHA256, sha256);
-        current.setProperty(KEY_FILE, fileName);
-        headers.firstValue("ETag").ifPresent(etag -> current.setProperty(KEY_ETAG, etag));
-        headers.firstValue("Last-Modified").ifPresent(date -> current.setProperty(KEY_LAST_MODIFIED, date));
-        Path temp = dir.resolve(CURRENT + ".tmp");
-        try {
-            try (OutputStream out = Files.newOutputStream(temp)) {
-                current.store(out, "The current download of " + uri);
-            }
-            Files.move(temp, dir.resolve(CURRENT), REPLACE_EXISTING, ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
-    }
-
-    /**
-     * Run {@code section} on {@code dir} under its lock file, which other
-     * processes take too, and on a monitor that this JVM's threads share: an
-     * interned string, of which the JVM keeps one, which every class
-     * loader's copy of this class shares.
-     */
-    private static Path withLock(Path dir, Section section) throws IOException {
-        Path lockFile = dir.resolve(LOCK_FILE).toAbsolutePath().normalize();
-        synchronized ((DistributionDownload.class.getName() + ":" + lockFile).intern()) {
-            Files.createDirectories(dir);
-            try (FileChannel channel = FileChannel.open(lockFile, CREATE, WRITE);
-                 FileLock lock = channel.lock()) {
-                return section.run(dir);
-            }
         }
     }
 
@@ -532,33 +350,7 @@ final class DistributionDownload {
         }
     }
 
-    private static String sha256(byte[] bytes) {
-        return hex(sha256().digest(bytes));
-    }
-
     private static String hex(byte[] digest) {
         return String.format("%064x", new BigInteger(1, digest));
-    }
-
-    /** Work done on a URL's directory, while holding its lock. */
-    @FunctionalInterface
-    private interface Section {
-        Path run(Path dir) throws IOException;
-    }
-
-    /**
-     * Leases of builds on the versions of a download, as files in the
-     * versions' directories, whose names start with {@link #PREFIX}. Both
-     * methods run under the URL's lock.
-     */
-    interface Leases {
-
-        String PREFIX = ".lease-";
-
-        /** Lease {@code version} for this build, until it ends. */
-        void take(Path version) throws IOException;
-
-        /** Whether the build that took {@code lease}, a lease file, still holds it; one that ended doesn't. */
-        boolean isHeld(Path lease);
     }
 }

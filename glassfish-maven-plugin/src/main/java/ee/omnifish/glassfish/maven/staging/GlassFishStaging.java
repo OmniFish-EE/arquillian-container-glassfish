@@ -343,15 +343,14 @@ public final class GlassFishStaging {
      * size and modification time, so a rebuilt one counts as changed.
      * Certificates are small, so their content counts, whatever their
      * timestamps. A distribution from a URL also counts its type, which the
-     * URL's file name or {@code <type>} gives, and its file, whose directory
-     * a download's content names.
+     * URL's file name or {@code <type>} gives. A download that has the bytes
+     * of the one before keeps its file, and so its modification time.
      */
     private static String fingerprint(StageSpec spec, Path zip, ArtifactResolver resolver) throws IOException {
         List<String> inputs = new ArrayList<>();
         ArtifactCoord distribution = spec.distribution();
-        String download = fromUrl(distribution)
-                ? " as " + distribution.getType() + " from " + zip.toAbsolutePath().normalize() : "";
-        inputs.add("distribution " + distribution.toGav() + download + " " + identity(zip));
+        String type = fromUrl(distribution) ? " as " + distribution.getType() : "";
+        inputs.add("distribution " + distribution.toGav() + type + " " + identity(zip));
         inputs.add("home " + spec.home());
         if (!spec.overlaySkip() && !spec.overlays().isEmpty()) {
             inputs.add("overlays into " + spec.overlayTargetDir());

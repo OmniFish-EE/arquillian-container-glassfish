@@ -201,6 +201,10 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
     @Parameter(defaultValue = "${project.remoteProjectRepositories}", readonly = true, required = true)
     private List<RemoteRepository> remoteRepos;
 
+    /** Where Maven runs, whose {@code target} a {@code <distribution>} from a URL is downloaded into. */
+    @Parameter(defaultValue = "${session.executionRootDirectory}", readonly = true, required = true)
+    private File executionRootDirectory;
+
     /**
      * Build the {@code Runnable} that {@link
      * ee.omnifish.arquillian.container.glassfish.pool.PoolBootstrap#up} runs
@@ -228,7 +232,7 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
         }
         requireUnpack(sourceCommands, unpackSkip, dist);
 
-        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, getLog());
+        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog());
         CertImport certImport = new CertImport(trustedCerts, (trustStore == null) ? null : trustStore.toPath(),
                 trustStorePassword, certsSkip);
         StageSpec spec = stager.spec(dist, stageDir(), unpackSkip, poolSource, overlays, overlayTargetDir,

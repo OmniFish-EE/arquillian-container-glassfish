@@ -56,12 +56,13 @@ public final class Stager {
 
     /**
      * Resolve artifacts through the build's repositories, and a distribution
-     * that a URL gives through a {@link DistributionDownload} into the
-     * session's local repository.
+     * that a URL gives through a {@link DistributionDownload} into
+     * {@code executionRoot}, the directory Maven runs in.
      */
     public Stager(RepositorySystem repoSystem, RepositorySystemSession repoSession,
-                  List<RemoteRepository> remoteRepos, Log log) {
-        this(coord -> fromUrl(coord) ? new DistributionDownload(repoSession, log).resolve((DistributionCoord) coord)
+                  List<RemoteRepository> remoteRepos, File executionRoot, Log log) {
+        this(coord -> fromUrl(coord)
+                ? new DistributionDownload(repoSession, executionRoot.toPath(), log).resolve((DistributionCoord) coord)
                 : resolve(repoSystem, repoSession, remoteRepos, coord), log);
     }
 
