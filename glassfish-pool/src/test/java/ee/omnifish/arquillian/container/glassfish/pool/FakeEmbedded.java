@@ -24,9 +24,15 @@ import org.glassfish.embeddable.spi.RuntimeBuilder;
  * Stands in for GlassFish Embedded: a runnable JAR whose main class logs a
  * result record for each startup command it's given, as GlassFish
  * Embedded's own does, then idles until it's ended. It fails the start, with
- * exit code 1, for an archive whose name has {@code broken}.
+ * exit code 1, for an archive whose name has {@code broken}, and fails the
+ * deploy of one whose name has {@code invalid}, as GlassFish does, with
+ * {@link #INVALID}.
  */
 final class FakeEmbedded {
+
+    /** GlassFish's message for the deploy of an archive whose name has {@code invalid}. */
+    static final String INVALID = "Error occurred during deployment: Exception while loading the app : CDI definition "
+            + "failure: WELD-001426: the bean is invalid. Please see server.log for more details.";
 
     /** The part of Embedded's own domain.xml that has the IIOP and JMS ports. */
     static final String DOMAIN_XML = "<domain><servers><server name=\"server\" config-ref=\"server-config\"/>"
@@ -52,6 +58,16 @@ final class FakeEmbedded {
             + "            String command = arg.replace(\"\\\\ \", \" \");\n"
             + "            if (command.contains(\"broken\")) {\n"
             + "                System.out.println(\"SEVERE: the archive is broken\");\n"
+            + "                System.exit(1);\n"
+            + "            }\n"
+            + "            if (command.startsWith(\"deploy \") && command.contains(\"invalid\")) {\n"
+            + "                System.out.println(\"SEVERE: Exit code 1, execution failed.\");\n"
+            + "                System.out.println(\"org.glassfish.embeddable.GlassFishException: \"\n"
+            + "                        + \"Command completed with FAILURE: PlainTextActionReporterFAILURE\"\n"
+            + "                        + \"Description: deploy AdminCommand\" + \"" + INVALID + "\");\n"
+            + "                System.out.println(\"    [name=invalid\");\n"
+            + "                System.out.println(\". Command was: \" + command);\n"
+            + "                System.out.println(\"\\tat org.glassfish.runnablejar.UberMain.main(UberMain.java)\");\n"
             + "                System.exit(1);\n"
             + "            }\n"
             + "            String verb = command.split(\" \")[0];\n"

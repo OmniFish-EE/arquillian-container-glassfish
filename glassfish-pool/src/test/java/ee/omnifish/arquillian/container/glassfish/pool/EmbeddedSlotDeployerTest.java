@@ -11,6 +11,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -276,6 +277,26 @@ class EmbeddedSlotDeployerTest {
         assertThat(lease.child(), nullValue());
         assertThat(EmbeddedProcesses.serving(stage, lease.slotDir()), hasSize(0));
         deployer.deploy(war("shop.war"));
+    }
+
+    /**
+     * A deploy that GlassFish fails says GlassFish's message, in the root
+     * cause too, where a transformer, as the CDI TCK's, looks for a CDI
+     * definition or deployment failure.
+     */
+    @Test
+    void aFailedDeploySaysGlassFishsMessage() throws Exception {
+        DeploymentException failed = assertThrows(DeploymentException.class,
+                () -> deployer.deploy(war("invalid.war")));
+
+        Throwable root = failed;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        assertThat(root.getMessage(), equalTo("GlassFish Embedded's deploy failed: " + FakeEmbedded.INVALID));
+        assertThat(failed.getMessage(), startsWith("Could not deploy invalid.war on GlassFish Embedded, on pool "
+                + "slot 1: GlassFish Embedded's deploy failed: " + FakeEmbedded.INVALID + "\nIts last lines, of "));
+        assertThat(lease.child(), nullValue());
     }
 
     /** As a child its test JVM left running before down ended it: the deployment fails, naming the port. */

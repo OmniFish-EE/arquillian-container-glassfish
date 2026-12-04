@@ -15,6 +15,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -71,6 +72,25 @@ class EmbeddedChildTest {
         assertThat(Duration.ofNanos(System.nanoTime() - started).compareTo(START.dividedBy(2)) < 0, is(true));
         assertThat(e.getMessage(), equalTo("GlassFish Embedded ended with exit code 1 before it started"));
         assertThat(e.lastLines(), contains("SEVERE: port 14849 taken", "exiting"));
+        assertThat(Files.exists(workDir.dir()), is(false));
+    }
+
+    /**
+     * A failed deploy fails with GlassFish's message, and stops a child that
+     * goes on after it, as 7.0.x does, rather than once the start's time is up.
+     */
+    @Test
+    void aChildWhoseDeployFailedFailsWithGlassFishsMessage() throws Exception {
+        EmbeddedWorkDir workDir = workDir();
+        EmbeddedChild child = start(workDir, recording("war-deploy-failed-7.0-messages.log"), "idle", null);
+        long started = System.nanoTime();
+
+        StartFailedException e = assertThrows(StartFailedException.class, () -> child.awaitStarted(START));
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started).compareTo(START.dividedBy(2)) < 0, is(true));
+        assertThat(e.getMessage(), startsWith("GlassFish Embedded's deploy failed: Error occurred during deployment: "
+                + "Exception while loading the app : CDI deployment failure: WELD-001409: "));
+        assertThat(child.isAlive(), is(false));
         assertThat(Files.exists(workDir.dir()), is(false));
     }
 

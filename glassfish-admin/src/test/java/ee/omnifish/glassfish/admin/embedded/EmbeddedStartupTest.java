@@ -15,9 +15,11 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
@@ -29,7 +31,10 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-/** {@link EmbeddedStartup} on the output of GlassFish Embedded 8.0.5, as recorded in {@code /embedded}. */
+/**
+ * {@link EmbeddedStartup} on the output of GlassFish Embedded 8.0.5, as
+ * recorded in {@code /embedded}, unless a test names another version.
+ */
 class EmbeddedStartupTest {
 
     @Test
@@ -182,6 +187,50 @@ class EmbeddedStartupTest {
         assertThat(startup.isStarted(), is(false));
         assertThat(startup.failure(), containsString("without deploying the application"));
         assertThat(startup.name(), nullValue());
+    }
+
+    /**
+     * A failed deploy fails the start once its record ends, with GlassFish's
+     * message, which the CDI TCK reads, without the report's properties.
+     * The 7.0.25 recording goes on to a query that fails as well.
+     */
+    @Test
+    void aFailedDeployFailsWithGlassFishsMessage() throws Exception {
+        for (String recording : List.of("war-deploy-failed-default.log", "war-deploy-failed-messages.log",
+                "war-deploy-failed-7.0-messages.log")) {
+            EmbeddedStartup startup = new EmbeddedStartup(true, List.of());
+            List<String> lines = lines(recording);
+
+            int failedAt = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                startup.accept(lines.get(i));
+                if (failedAt < 0 && startup.failure() != null) {
+                    failedAt = i;
+                }
+            }
+
+            assertThat(recording, startup.failure(), startsWith("GlassFish Embedded's deploy failed: Error occurred "
+                    + "during deployment: Exception while loading the app : CDI deployment failure: WELD-001409: "
+                    + "Ambiguous dependencies for type Svc with qualifiers @Default\n"
+                    + "  at injection point [BackedAnnotatedField] @Inject broken.Client.svc\n"));
+            assertThat(recording, startup.failure(), endsWith(" with qualifiers [@Any @Default]\n"
+                    + ". Please see server.log for more details."));
+            assertThat(recording, lines.get(failedAt), equalTo(". Command was: deploy --name=broken broken.war"));
+            assertThat(recording, startup.isStarted(), is(false));
+        }
+    }
+
+    /** A startup command's failure fails the start too; 7.0.25 gives this record on one line. */
+    @Test
+    void aFailedStartupCommandFailsTheStart() {
+        EmbeddedStartup startup = new EmbeddedStartup(true, List.of("get applications.application.*.context-root"));
+
+        startup.accept("Command completed with FAILURE: PlainTextActionReporterFAILUREDotted name path "
+                + "applications.application.*.context-root not found.. Command was: get "
+                + "applications.application.*.context-root");
+
+        assertThat(startup.failure(), equalTo("GlassFish Embedded's get failed: Dotted name path "
+                + "applications.application.*.context-root not found."));
     }
 
     /**

@@ -46,6 +46,16 @@ import ee.omnifish.glassfish.admin.PostBootCommands;
  * application's {@code deploy} is the one after as many as they have, and its
  * query and listings likewise.
  *
+ * <p>A command that fails fails the start, with GlassFish's message, as
+ * every version from 7.0.x on logs it:
+ * <pre>
+ * Command completed with FAILURE: PlainTextActionReporterFAILUREDescription: deploy AdminCommandError occurred ...
+ * ...
+ *     [name=shop
+ * . Command was: deploy --name=shop shop.war
+ * </pre>
+ * 7.1.0 and later end after it; 7.0.x goes on.
+ *
  * <p>It takes the lines of the child's output in order, from one thread.
  */
 public final class EmbeddedStartup {
@@ -54,6 +64,10 @@ public final class EmbeddedStartup {
     private static final String DEPLOY = SUCCESS + "deploy AdminCommand";
     private static final String QUERY = SUCCESS + "get AdminCommand";
     private static final String LISTING = SUCCESS + "list-sub-components AdminCommand";
+    private static final String FAILURE = "Command completed with FAILURE: PlainTextActionReporterFAILURE";
+    private static final String COMMAND_WAS = ". Command was: ";
+    private static final Pattern DESCRIBED = Pattern.compile("Description: \\S+ AdminCommand(.*)", Pattern.DOTALL);
+    private static final Pattern PROPERTY = Pattern.compile("\\s+\\[[^=\\s]+=.*");
     private static final Pattern NAME = Pattern.compile("\\s+\\[name=(.*)");
     private static final Pattern CONTEXT_ROOT = Pattern.compile(
             "\\s+applications\\.application\\.(.+)\\.context-root=(.*)");
@@ -78,6 +92,8 @@ public final class EmbeddedStartup {
     private int queries;
     private int listing;
     private List<String> listed;
+    /** The lines of a FAILURE record so far, or {@code null} outside one. */
+    private List<String> failed;
     private boolean deployed;
     private String name;
     private boolean started;
@@ -124,7 +140,12 @@ public final class EmbeddedStartup {
             return;
         }
 
-        if (line.contains(DEPLOY)) {
+        if (failed != null) {
+            failedLine(line);
+        } else if (line.contains(FAILURE)) {
+            failed = new ArrayList<>();
+            failedLine(line.substring(line.indexOf(FAILURE) + FAILURE.length()));
+        } else if (line.contains(DEPLOY)) {
             record = (++deploys > deploysBefore) ? Record.DEPLOY : Record.NONE;
         } else if (line.contains(QUERY)) {
             record = (++queries > queriesBefore) ? Record.QUERY : Record.NONE;
@@ -176,6 +197,32 @@ public final class EmbeddedStartup {
             started = index == listings - 1;
         }
         record = Record.NONE;
+    }
+
+    /**
+     * A line of a FAILURE record, which ends with the command that failed;
+     * once it has, the start fails with GlassFish's message, without the
+     * report's properties.
+     */
+    private void failedLine(String line) {
+        int end = line.indexOf(COMMAND_WAS);
+        if (end < 0) {
+            failed.add(line);
+            return;
+        }
+
+        failed.add(line.substring(0, end));
+        int last = failed.size();
+        while (last > 0 && (failed.get(last - 1).isBlank() || PROPERTY.matcher(failed.get(last - 1)).matches())) {
+            last--;
+        }
+        String message = String.join("\n", failed.subList(0, last));
+        Matcher described = DESCRIBED.matcher(message);
+        if (described.matches()) {
+            message = described.group(1);
+        }
+        String command = line.substring(end + COMMAND_WAS.length()).trim().split("\\s+", 2)[0];
+        failure = "GlassFish Embedded's " + command + " failed: " + message;
     }
 
     /** {@code contextRoot}, starting with {@code /}, as GlassFish reports it either way. */
