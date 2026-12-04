@@ -99,7 +99,8 @@ class EmbeddedChildTest {
     private EmbeddedWorkDir workDir() throws IOException {
         Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
         return EmbeddedWorkDir.create(tmp.resolve("work"), archive,
-                EmbeddedGlassFish.jar(tmp, tmp.resolve("embedded.jar"), null, null));
+                EmbeddedGlassFish.jar(tmp, EmbeddedWorkDirTest.jar(tmp.resolve("embedded.jar"),
+                        "<domain embedded=\"true\"/>"), null, null));
     }
 
     private static String recording(String name) throws Exception {

@@ -70,8 +70,25 @@ class EmbeddedWorkDirTest {
                 STANDARD)) {
             assertThat(workDir.dir(), equalTo(tmp.resolve("work/run-" + OWNER)));
             assertThat(workDir.archiveName(), equalTo("shop.war"));
-            assertThat(names(workDir.dir()), containsInAnyOrder("shop.war"));
+            assertThat(names(workDir.dir()), containsInAnyOrder("shop.war", EmbeddedWorkDir.DOMAIN_DIR));
             assertThat(Files.readString(workDir.dir().resolve("shop.war")), equalTo("war"));
+        }
+    }
+
+    /**
+     * The JAR runs on a domain directory of its own also on the standard
+     * ports, from its own domain.xml, with an empty keyfile, which the file
+     * realm needs for create-file-user.
+     */
+    @Test
+    void theJarsChildGetsADomainDirectoryWithAKeyfile() throws IOException {
+        Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
+
+        try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive, jar(),
+                STANDARD)) {
+            Path config = workDir.domainDir().resolve("config");
+            assertThat(Files.readString(config.resolve("domain.xml")), equalTo("<domain embedded=\"true\"/>"));
+            assertThat(Files.size(config.resolve("keyfile")), equalTo(0L));
         }
     }
 
@@ -82,9 +99,10 @@ class EmbeddedWorkDirTest {
         Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
 
         try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive,
-                EmbeddedGlassFish.jar(tmp, tmp.resolve("glassfish-embedded-all-8.0.5.jar"), trustStore, "secret"),
-                STANDARD)) {
-            assertThat(names(workDir.dir()), containsInAnyOrder("shop.war", EmbeddedWorkDir.TRUST_STORE));
+                EmbeddedGlassFish.jar(tmp, jar(tmp.resolve("glassfish-embedded-all-8.0.5.jar"), DOMAIN_XML),
+                        trustStore, "secret"), STANDARD)) {
+            assertThat(names(workDir.dir()), containsInAnyOrder("shop.war", EmbeddedWorkDir.TRUST_STORE,
+                    EmbeddedWorkDir.DOMAIN_DIR));
             assertThat(load(workDir.dir().resolve(EmbeddedWorkDir.TRUST_STORE), "changeit").getCertificate("idp"),
                     equalTo(certificate()));
         }
@@ -99,8 +117,9 @@ class EmbeddedWorkDirTest {
         try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive,
                 EmbeddedGlassFish.install(tmp, home, trustStore, "secret"), STANDARD)) {
             Path domain = workDir.dir().resolve(EmbeddedWorkDir.DOMAIN_DIR);
-            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keystore.p12",
-                    "cacerts.p12"));
+            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keyfile",
+                    "keystore.p12", "cacerts.p12"));
+            assertThat(Files.size(domain.resolve("config/keyfile")), equalTo(0L));
             assertThat(Files.readString(domain.resolve("config/domain.xml")), equalTo("<domain embedded=\"true\"/>"));
             assertThat(Files.readString(domain.resolve("config/keystore.p12")), equalTo("key of s1as"));
             assertThat(load(domain.resolve("config/cacerts.p12"), "changeit").getCertificate("idp"),
@@ -179,7 +198,7 @@ class EmbeddedWorkDirTest {
             Path domain = workDir.dir().resolve(EmbeddedWorkDir.DOMAIN_DIR);
             assertThat(names(workDir.dir()), containsInAnyOrder("shop.war", EmbeddedWorkDir.TRUST_STORE,
                     EmbeddedWorkDir.DOMAIN_DIR));
-            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml"));
+            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keyfile"));
             assertThat(Files.readString(domain.resolve("config/domain.xml")),
                     containsString("id=\"orb-listener-1\" port=\"14851\""));
             assertThat(Files.isDirectory(domain.resolve("docroot")), is(true));
@@ -217,6 +236,7 @@ class EmbeddedWorkDirTest {
         Files.createDirectories(template.resolve("config"));
         Files.writeString(template.resolve("config/domain.xml"), DOMAIN_XML);
         Files.writeString(template.resolve("config/keystore.p12"), "key of the user");
+        Files.writeString(template.resolve("config/keyfile"), "users of the user");
         Files.createDirectories(template.resolve("lib"));
         Files.writeString(template.resolve("lib/driver.jar"), "driver");
 
@@ -226,6 +246,7 @@ class EmbeddedWorkDirTest {
             Path domain = workDir.domainDir();
             assertThat(Files.readString(domain.resolve("lib/driver.jar")), equalTo("driver"));
             assertThat(Files.readString(domain.resolve("config/keystore.p12")), equalTo("key of the user"));
+            assertThat(Files.readString(domain.resolve("config/keyfile")), equalTo("users of the user"));
             assertThat(Files.readString(domain.resolve("config/domain.xml")), containsString("id=\"SSL\" port=\"14852\""));
             assertThat(load(domain.resolve("config/cacerts.p12"), "changeit").getCertificate("idp"),
                     equalTo(certificate()));
@@ -311,8 +332,9 @@ class EmbeddedWorkDirTest {
         return KeyStore.getInstance(trustStore.toFile(), password.toCharArray());
     }
 
-    private EmbeddedGlassFish jar() {
-        return EmbeddedGlassFish.jar(tmp, tmp.resolve("glassfish-embedded-all-8.0.5.jar"), null, null);
+    private EmbeddedGlassFish jar() throws IOException {
+        return EmbeddedGlassFish.jar(tmp, jar(tmp.resolve("glassfish-embedded-all-8.0.5.jar"),
+                "<domain embedded=\"true\"/>"), null, null);
     }
 
     /** An install with domain1's keystore, and a kernel.jar with Embedded's {@code domainXml}, unless {@code null}. */
@@ -324,8 +346,8 @@ class EmbeddedWorkDirTest {
         return home;
     }
 
-    /** A JAR with Embedded's {@code domainXml}, unless {@code null}. */
-    private static Path jar(Path file, String domainXml) throws IOException {
+    /** A JAR with Embedded's {@code domainXml}, unless {@code null}. Package-private for other tests. */
+    static Path jar(Path file, String domainXml) throws IOException {
         try (ZipOutputStream jar = new ZipOutputStream(Files.newOutputStream(file))) {
             jar.putNextEntry(new ZipEntry((domainXml != null) ? EmbeddedWorkDir.EMBEDDED_DOMAIN_XML
                     : "org/glassfish/x.class"));

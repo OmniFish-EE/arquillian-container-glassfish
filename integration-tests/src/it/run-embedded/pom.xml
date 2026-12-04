@@ -59,6 +59,7 @@
                     <postBootCommands>
                         create-system-properties run.marker="from a post-boot command"
                         get configs.config.server-config.network-config.network-listeners.network-listener.http-listener.port
+                        create-file-user --groups g1 alice --passwordfile ${project.basedir}/password.txt
                     </postBootCommands>
                     <!-- The CA verify.groovy makes, which signed the server key it serves HTTPS with. -->
                     <trustedCerts>
