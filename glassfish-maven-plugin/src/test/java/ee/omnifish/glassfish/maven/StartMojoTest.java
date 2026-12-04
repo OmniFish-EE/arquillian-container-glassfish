@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -24,6 +25,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.maven.plugin.MojoExecutionException;
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import ee.omnifish.glassfish.maven.AbstractStartMojo.PostBootRestart;
+import ee.omnifish.glassfish.maven.staging.DistributionCoord;
 import ee.omnifish.glassfish.maven.staging.FakeDomain;
 import ee.omnifish.glassfish.maven.staging.GlassFishDomain;
 import ee.omnifish.glassfish.maven.staging.StagingCommands;
@@ -379,15 +382,43 @@ class StartMojoTest {
         assertThat(domain.isRunning(), is(false));
     }
 
+    /**
+     * A domain start started stops also after the pom changed to a JAR, which
+     * only GlassFish Embedded runs: the stage's marker still records its
+     * install, and that wins over the edition the JAR implies.
+     */
+    @Test
+    void stopStopsTheStagedDomainAfterThePomChangedToAJar() throws Exception {
+        GlassFishDomain domain = new GlassFishDomain(
+                FakeDomain.install(home, freePort(), FakeDomain.START + FakeDomain.STOP));
+        StartMojo.start(domain, StagingCommands.NONE, AUTO, false, false, TIMEOUT, log);
+        Path stage = Files.createDirectories(home.resolve("dist"));
+        Properties marker = new Properties();
+        marker.setProperty("home", home.toString());
+        try (OutputStream out = Files.newOutputStream(stage.resolve(".staging-glassfish.properties"))) {
+            marker.store(out, null);
+        }
+        DistributionCoord jar = new DistributionCoord();
+        jar.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
+                + "glassfish-embedded-all-9.0.0-M4.jar");
+        StopMojo stop = new StopMojo();
+        set(stop, "stageDir", stage.toFile());
+        set(stop, "distribution", jar);
+
+        stop.execute();
+
+        assertThat(domain.isRunning(), is(false));
+    }
+
     /** GlassFish Embedded starts with its application, which only glassfish:run gives it. */
     @Test
     void startAndStopDontRunGlassFishEmbedded() throws Exception {
         StartMojo start = new StartMojo();
         StopMojo stop = new StopMojo();
         for (AbstractStagingMojo mojo : List.of(start, stop)) {
-            Field edition = AbstractStagingMojo.class.getDeclaredField("edition");
-            edition.setAccessible(true);
-            edition.set(mojo, "embedded");
+            set(mojo, "edition", "embedded");
+            // Where stop looks for a domain first: there's none.
+            set(mojo, "stageDir", Files.createDirectories(home.resolve("dist")).toFile());
         }
 
         MojoExecutionException startFails = assertThrows(MojoExecutionException.class, start::execute);
@@ -397,6 +428,13 @@ class StartMojoTest {
                 + "GlassFish Embedded, use glassfish:run"));
         assertThat(stopFails.getMessage(), equalTo("glassfish:stop works with the full and web editions; for "
                 + "GlassFish Embedded, use glassfish:run"));
+    }
+
+    /** Set a parameter of {@code mojo}, as Maven would. */
+    private static void set(AbstractStagingMojo mojo, String parameter, Object value) throws Exception {
+        Field field = AbstractStagingMojo.class.getDeclaredField(parameter);
+        field.setAccessible(true);
+        field.set(mojo, value);
     }
 
     private static int freePort() throws IOException {

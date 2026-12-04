@@ -1,8 +1,8 @@
 # GlassFish Maven Plugin
 
 Maven plugin for Eclipse GlassFish. Its `provision` goal resolves a
-GlassFish distribution through your Maven repositories, unpacks it under
-`target/`, copies overlay jars into it, imports trusted certificates, runs
+GlassFish distribution through your Maven repositories, or downloads it
+from a URL, unpacks it under `target/`, copies overlay jars into it, imports trusted certificates, runs
 setup commands on a brief start, and publishes where it landed as
 `glassfish.home`. That replaces the usual `maven-dependency-plugin` `unpack`
 block, and the [managed connector](../glassfish-managed/) picks the install
@@ -107,9 +107,9 @@ note applies:
 
 | Parameter          | Property                     | Default                           | Notes |
 | ------------------ | ---------------------------- | --------------------------------- | ----- |
-| `edition`          | `glassfish.edition`          | `full`                            | `full`, `web`, `embedded` or `embedded-web`. See *Choosing GlassFish*. |
+| `edition`          | `glassfish.edition`          | `full`, or `embedded` for a JAR   | `full`, `web`, `embedded` or `embedded-web`. Without one, a JAR `distribution` runs on `embedded`, and anything else on `full`. See *Choosing GlassFish*. |
 | `version`          | `glassfish.version`          | (none)                            | The GlassFish version of the `edition`'s artifact. A pom's `glassfish.version` property sets it too. Doesn't apply with `home`. |
-| `distribution`     | `glassfish.distribution`     | (none)                            | GAV of the distribution to resolve and unpack, overriding `version`. Only `<version>` is required. Also takes text: a version, or `groupId:artifactId:version[:type[:classifier]]`. |
+| `distribution`     | `glassfish.distribution`     | (none)                            | GAV of the distribution to resolve and unpack, overriding `version`. Only `<version>` is required. Or a `<url>` to download it from; see *GlassFish from a URL*. Also takes text: a version, `groupId:artifactId:version[:type[:classifier]]`, or a URL. |
 | `stageDir`         | `glassfish.stageDir`         | `${project.build.directory}/dist` | Where the zip is unpacked. |
 | `home`             | (none)                       | derived from the zip              | The install root. |
 | `homeProperty`     | (none)                       | `glassfish.home`                  | Project property set to the install root, and forwarded by the extension. |
@@ -196,11 +196,87 @@ consequences:
 - **The Embedded editions** provision a JAR, or with an overlay, a ZIP; see
   *Running on GlassFish Embedded*. They don't take `<home>` or `<unpackSkip>`,
   and `start` and `stop` don't run them.
+- **Without an `<edition>`,** a JAR `<distribution>`, from a URL or
+  coordinates, runs on `embedded`, since only GlassFish Embedded runs a JAR.
+  Anything else runs on `full`. A JAR with `<edition>full</edition>` or
+  `web` fails.
+
+### GlassFish from a URL
+
+`<distribution>` also takes a URL, for GlassFish that isn't in a Maven
+repository, such as a nightly. A URL wins over `<version>`, so a build that
+doesn't configure `<distribution>` runs on a nightly with one switch:
+
+```
+mvn verify -Dglassfish.distribution=https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip
+```
+
+The pool plugin's is `-Dgf.pool.distribution`. In the pom, it's a `<url>`:
+
+```xml
+<distribution>
+    <url>https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip</url>
+</distribution>
+```
+
+From there on, it's staged as an artifact the coordinates name would be.
+
+- **A ZIP or a JAR:** a URL whose file name ends in `.jar` gives GlassFish
+  Embedded's JAR, such as
+  `https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar`,
+  which runs on `embedded` without an `<edition>`, or on
+  `<edition>embedded-web</edition>`, and fails with `full` or `web`. Any other URL
+  gives a ZIP, which every edition takes, as with coordinates. `<type>`
+  overrides this, for a URL whose file name doesn't tell.
+- **A blank `<url>` is left out.** Once the pom configures `<distribution>`,
+  `-Dglassfish.distribution` no longer applies, so a pom that names a
+  property of its own for the URL leaves it empty for the version to apply:
+
+  ```xml
+  <version>${glassfish.version}</version>
+  <distribution>
+      <url>${glassfish.url}</url>
+  </distribution>
+  ```
+
+  `mvn verify` runs on `glassfish.version`, and
+  `mvn verify -Dglassfish.url=https://…/glassfish-8.0.6-SNAPSHOT-nightly.zip`
+  on the nightly.
+- **A URL or coordinates:** a `<url>` with a `<groupId>`, `<artifactId>`,
+  `<version>` or `<classifier>` in the same `<distribution>` fails the build.
+- **`http`, `https` or `file`:** a `file:` URL, such as one to a GlassFish
+  you just built, is used where it is, without installing it into a Maven
+  repository. It can't point into `stageDir`, which staging empties, nor
+  to a symbolic link there.
+
+An `http` or `https` URL is downloaded by every build, once, into
+`target/glassfish-downloads` in the directory Maven runs in. Nothing is kept
+for later builds: a build on a nightly runs on that night's, and a CI job
+that builds once and is torn down has no use for a cache anyway.
+
+- Every module of the build gets the file the build downloaded, also with
+  `-T`.
+- The staged install counts the download by its content: the same bytes
+  downloaded again, by a later build, or by one in a sibling module that
+  shares the pool's stage directory, leave it alone. A new nightly is staged
+  afresh.
+- Redirects are followed, except from `https` to `http`.
+- A download that isn't a ZIP or a JAR, such as an error page, or that
+  breaks off, fails the build, and leaves an earlier build's download as it
+  was.
+- Offline (`-o`), the download an earlier build left is used. Without one,
+  the build fails; a `file:` URL, or Maven coordinates, work offline.
+- Maven's proxy settings apply, `nonProxyHosts` included, also to each
+  redirect, but credentials for a proxy aren't sent.
+
+To download once for several builds, or with credentials, download it
+yourself, for instance with the `download-maven-plugin`, and give its
+`file:` URL.
 
 ## Staging behaviour
 
-`provision` resolves `<distribution>` through the build's repositories and
-unpacks it under `stageDir`, keeping file permissions, so `asadmin` stays
+`provision` resolves `<distribution>` through the build's repositories, or
+downloads it from its `<url>`, and unpacks it under `stageDir`, keeping file permissions, so `asadmin` stays
 executable. Then it copies the overlays, imports the trusted certificates
 and runs the post-boot commands. A marker file in `stageDir` records a
 fingerprint of all of that: the distribution and its zip, the install root,
@@ -451,7 +527,7 @@ the same, also from a clean checkout.
   when a server of the domain still runs afterwards. A domain that doesn't
   run is fine, also when another server answers on its admin port: `stop`
   leaves that server alone. `stop` doesn't provision, so it also stops a
-  domain after the pom changed.
+  domain after the pom changed, also to an Embedded edition, or to a JAR.
 - **After `mvn clean`**, which deletes the install while the domain runs from
   it, with `config/pid`, `asadmin` and the staging marker, `stop` finds the
   servers by their command line: those of a domain in any install in

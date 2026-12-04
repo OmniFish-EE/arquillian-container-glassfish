@@ -68,9 +68,11 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
      * and {@code embedded-web} make each slot a block of ports, on which each
      * deployment starts GlassFish Embedded, in a JVM of its own, with the
      * archive: from its self-contained JAR, or, when a module is overlaid,
-     * from the static shell of the Full or Web ZIP.
+     * from the static shell of the Full or Web ZIP. Defaults to
+     * {@code embedded} for a JAR {@code <distribution>}, and else to
+     * {@code full}.
      */
-    @Parameter(property = "gf.pool.edition", defaultValue = "full")
+    @Parameter(property = "gf.pool.edition")
     protected String edition;
 
     /**
@@ -102,9 +104,15 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
      * already point at a staged install. {@code groupId}, {@code artifactId}
      * and {@code type} default to the artifact of {@code <edition>}, the
      * Eclipse GlassFish zip ({@code org.glassfish.main.distributions:glassfish:zip})
-     * by default, so only {@code <version>} is required.
+     * by default, so only {@code <version>} is required. Or, instead of
+     * coordinates, a {@code <url>} to download it from, {@code http},
+     * {@code https} or {@code file}: a ZIP, or, when its file name ends in
+     * {@code .jar}, a GlassFish Embedded JAR; {@code <type>} overrides that.
+     * A blank {@code <url>} is left out. Also takes text, as
+     * {@code -Dgf.pool.distribution} gives it: a version,
+     * {@code groupId:artifactId:version[:type[:classifier]]}, or a URL.
      */
-    @Parameter
+    @Parameter(property = "gf.pool.distribution")
     protected DistributionCoord distribution;
 
     /**
@@ -193,6 +201,10 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
     @Parameter(defaultValue = "${project.remoteProjectRepositories}", readonly = true, required = true)
     private List<RemoteRepository> remoteRepos;
 
+    /** Where Maven runs, whose {@code target} a {@code <distribution>} from a URL is downloaded into. */
+    @Parameter(defaultValue = "${session.executionRootDirectory}", readonly = true, required = true)
+    private File executionRootDirectory;
+
     /**
      * Build the {@code Runnable} that {@link
      * ee.omnifish.arquillian.container.glassfish.pool.PoolBootstrap#up} runs
@@ -205,8 +217,13 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
     protected Runnable buildPreStage() throws MojoExecutionException {
         Edition edition = edition();
         boolean overlaid = OverlayCoord.anyApplied(overlays, overlaySkip);
-        // A pom's version property mustn't make an existing install unpack one.
-        DistributionCoord dist = edition.distribution((poolSource == null) ? version : null, distribution, overlaid);
+        DistributionCoord dist;
+        try {
+            // A pom's version property mustn't make an existing install unpack one.
+            dist = edition.distribution((poolSource == null) ? version : null, distribution, overlaid);
+        } catch (IllegalArgumentException e) {
+            throw new MojoExecutionException(e.getMessage(), e);
+        }
         Stager.checkEdition(edition, dist, poolSource, unpackSkip, overlaid, POOL_SOURCE);
         StagingCommands sourceCommands = new StagingCommands(sourcePostBootCommands, failOnCommandError);
         if (edition.isEmbedded() && sourceCommands.hasWork()) {
@@ -215,7 +232,7 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
         }
         requireUnpack(sourceCommands, unpackSkip, dist);
 
-        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, getLog());
+        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog());
         CertImport certImport = new CertImport(trustedCerts, (trustStore == null) ? null : trustStore.toPath(),
                 trustStorePassword, certsSkip);
         StageSpec spec = stager.spec(dist, stageDir(), unpackSkip, poolSource, overlays, overlayTargetDir,
@@ -250,14 +267,10 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
         return poolConfig(edition().isEmbedded());
     }
 
-    /** The {@code <edition>}: {@code full} also when Maven didn't configure this goal, as in a unit test. */
+    /** The {@code <edition>}, or without one, {@code embedded} for a JAR {@code <distribution>}, else {@code full}. */
     protected Edition edition() throws MojoExecutionException {
-        if (edition == null) {
-            return Edition.FULL;
-        }
-
         try {
-            return Edition.of(edition);
+            return Edition.of(edition, distribution);
         } catch (IllegalArgumentException e) {
             throw new MojoExecutionException(e.getMessage(), e);
         }

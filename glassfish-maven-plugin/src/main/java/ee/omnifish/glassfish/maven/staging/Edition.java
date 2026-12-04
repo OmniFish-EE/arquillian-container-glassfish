@@ -53,24 +53,50 @@ public enum Edition {
         throw new IllegalArgumentException("<edition> is full, web, embedded or embedded-web, not '" + value + "'");
     }
 
+    /**
+     * The edition {@code value} names, or, when it's blank, the one
+     * {@code distribution} implies: {@code embedded} for a JAR, from a URL
+     * whose file name ends in {@code .jar} or from coordinates, which only
+     * GlassFish Embedded runs, and {@code full} otherwise. A JAR with an
+     * explicit {@code full} or {@code web} still fails, in
+     * {@code Stager.checkEdition}.
+     *
+     * @param distribution {@code <distribution>}, or {@code null}
+     */
+    public static Edition of(String value, DistributionCoord distribution) {
+        if (!isBlank(value)) {
+            return of(value);
+        }
+        if (distribution != null && (distribution.hasUrl() || distribution.hasCoordinates()) && isJar(distribution)) {
+            return EMBEDDED;
+        }
+
+        return FULL;
+    }
+
     /** Whether this edition runs GlassFish Embedded. */
     public boolean isEmbedded() {
         return jar != null;
     }
 
     /**
-     * The artifact to stage. A {@code distribution} with coordinates of its
-     * own is used as it is. Otherwise, the version, of {@code distribution}
-     * or else {@code version}, goes to this edition's artifact: its ZIP, or
-     * for Embedded, its JAR, unless {@code overlaid}, since overlays need the
-     * modules of a ZIP.
+     * The artifact to stage. A {@code distribution} with a URL, or with
+     * coordinates of its own, is used as it is, also when it's a JAR, which
+     * {@code Stager.checkEdition} then checks against this edition. Otherwise,
+     * the version, of {@code distribution} or else {@code version}, goes to
+     * this edition's artifact: its ZIP, or for Embedded, its JAR, unless
+     * {@code overlaid}, since overlays need the modules of a ZIP.
      *
      * @param distribution {@code <distribution>}, or {@code null}
      * @return the artifact, or {@code null} without a version
+     * @throws IllegalArgumentException for a URL with coordinates, or of a scheme that isn't fetched
      */
     public DistributionCoord distribution(String version, DistributionCoord distribution, boolean overlaid) {
-        if (distribution != null && distribution.hasCoordinates()) {
-            return distribution;
+        if (distribution != null) {
+            distribution.checkUrl();
+            if (distribution.hasUrl() || distribution.hasCoordinates()) {
+                return distribution;
+            }
         }
 
         String given = (distribution != null && !isBlank(distribution.getVersion())) ? distribution.getVersion()

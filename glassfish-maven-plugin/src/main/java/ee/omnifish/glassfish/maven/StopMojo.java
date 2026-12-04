@@ -48,8 +48,12 @@ public class StopMojo extends AbstractStagingMojo {
             return;
         }
 
-        requireDomainEdition("stop");
-        Path home = installRoot();
+        // A domain staged or running before the pom changed, such as to a JAR, stops whatever the edition is now.
+        Path home = knownInstallRoot();
+        if (home == null) {
+            requireDomainEdition("stop");
+            home = installRoot();
+        }
         if (home == null) {
             throw new MojoExecutionException("Can't stop GlassFish: its install root isn't known. Set <home>.");
         }

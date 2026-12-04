@@ -14,7 +14,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
 import java.util.Properties;
 
 import org.apache.maven.plugin.AbstractMojo;
@@ -58,9 +57,11 @@ abstract class AbstractStagingMojo extends AbstractMojo {
      * distribution ZIP and start its {@code domain1}. {@code embedded} and
      * {@code embedded-web} run GlassFish Embedded, with the application, in
      * a JVM of its own: from its self-contained JAR, or, when a module is
-     * overlaid, from the static shell of the Full or Web ZIP.
+     * overlaid, from the static shell of the Full or Web ZIP. Defaults to
+     * {@code embedded} for a JAR {@code <distribution>}, and else to
+     * {@code full}.
      */
-    @Parameter(property = "glassfish.edition", defaultValue = "full")
+    @Parameter(property = "glassfish.edition")
     private String edition;
 
     /**
@@ -76,9 +77,13 @@ abstract class AbstractStagingMojo extends AbstractMojo {
      * {@code groupId}, {@code artifactId} and {@code type} default to the
      * artifact of {@code <edition>}, the Eclipse GlassFish zip
      * ({@code org.glassfish.main.distributions:glassfish:zip}) by default, so
-     * only {@code <version>} is required. Also takes text: a version, as in
-     * {@code <distribution>9.0.0</distribution>}, or
-     * {@code groupId:artifactId:version[:type[:classifier]]}.
+     * only {@code <version>} is required. Or, instead of coordinates, a
+     * {@code <url>} to download it from, {@code http}, {@code https} or
+     * {@code file}: a ZIP, or, when its file name ends in {@code .jar}, a
+     * GlassFish Embedded JAR; {@code <type>} overrides that. A blank
+     * {@code <url>} is left out. Also takes text: a version, as in
+     * {@code <distribution>9.0.0</distribution>},
+     * {@code groupId:artifactId:version[:type[:classifier]]}, or a URL.
      */
     @Parameter(property = "glassfish.distribution")
     private DistributionCoord distribution;
@@ -269,7 +274,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
     }
 
     private StageSpec stage(CommandRunner commandRunner) throws MojoExecutionException {
-        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, getLog());
+        Stager stager = new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog());
         StageSpec spec = spec(stager);
         try {
             stager.stage(spec, commandRunner);
@@ -280,14 +285,10 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         return spec;
     }
 
-    /** The {@code <edition>}: {@code full} also when Maven didn't configure this goal, as in a unit test. */
+    /** The {@code <edition>}, or without one, {@code embedded} for a JAR {@code <distribution>}, else {@code full}. */
     protected Edition edition() throws MojoExecutionException {
-        if (edition == null) {
-            return Edition.FULL;
-        }
-
         try {
-            return Edition.of(edition);
+            return Edition.of(edition, distribution);
         } catch (IllegalArgumentException e) {
             throw new MojoExecutionException(e.getMessage(), e);
         }
@@ -319,6 +320,22 @@ abstract class AbstractStagingMojo extends AbstractMojo {
      * @return the install root, or {@code null} when it isn't known
      */
     protected Path installRoot() throws MojoExecutionException {
+        Path known = knownInstallRoot();
+        if (known != null) {
+            return known;
+        }
+
+        return spec(new Stager(repoSystem, repoSession, remoteRepos, executionRootDirectory, getLog())).home();
+    }
+
+    /**
+     * The install that's there whatever the distribution says: {@code home},
+     * else the one staged in {@code stageDir}, as its marker records it, else
+     * one there whose server runs.
+     *
+     * @return the install root, or {@code null} when none is
+     */
+    protected Path knownInstallRoot() {
         if (home != null) {
             return home.toPath();
         }
@@ -326,12 +343,8 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         if (staged != null) {
             return staged;
         }
-        Optional<GlassFishDomain> running = GlassFishDomain.runningIn(stageDir().toPath());
-        if (running.isPresent()) {
-            return running.get().home();
-        }
 
-        return spec(new Stager(repoSystem, repoSession, remoteRepos, getLog())).home();
+        return GlassFishDomain.runningIn(stageDir().toPath()).map(GlassFishDomain::home).orElse(null);
     }
 
     /**
@@ -347,9 +360,13 @@ abstract class AbstractStagingMojo extends AbstractMojo {
     private DistributionCoord distributionCoord() throws MojoExecutionException {
         // Because of its -D property, Maven injects an empty bean when <distribution> isn't configured.
         DistributionCoord configured = (distribution == null || distribution.isEmpty()) ? null : distribution;
-        // A pom's glassfish.version property feeds <version>, which mustn't make an existing install unpack one.
-        return edition().distribution((home == null) ? version : null, configured,
-                OverlayCoord.anyApplied(overlays, overlaySkip));
+        try {
+            // A pom's glassfish.version property feeds <version>, which mustn't make an existing install unpack one.
+            return edition().distribution((home == null) ? version : null, configured,
+                    OverlayCoord.anyApplied(overlays, overlaySkip));
+        } catch (IllegalArgumentException e) {
+            throw new MojoExecutionException(e.getMessage(), e);
+        }
     }
 
     private StageSpec spec(Stager stager) throws MojoExecutionException {

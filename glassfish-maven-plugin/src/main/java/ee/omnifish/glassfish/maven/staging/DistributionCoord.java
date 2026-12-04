@@ -10,18 +10,27 @@
  */
 package ee.omnifish.glassfish.maven.staging;
 
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
 /**
  * The {@code <distribution>} coordinate: an {@link ArtifactCoord} whose
  * {@code groupId}, {@code artifactId} and {@code type} default to the
  * canonical Eclipse GlassFish distribution zip, so a vanilla setup only has
- * to declare {@code <version>}.
+ * to declare {@code <version>}. Or, instead of coordinates, a {@code <url>}
+ * to download the distribution from: a ZIP, or a GlassFish Embedded JAR.
  *
  * <p>The defaults live on the bean rather than being applied after injection
  * because {@link ArtifactCoord} already defaults {@code type} to {@code jar}
  * (right for overlays), which would be indistinguishable from an explicit
  * {@code <type>jar</type>} once Plexus is done. Setters treat a blank value as
  * "not set", so {@code <groupId></groupId>} or an unresolved-to-empty property
- * falls back to the default instead of producing an unresolvable GAV.
+ * falls back to the default instead of producing an unresolvable GAV, and
+ * {@code <url>${glassfish.url}</url>} with an empty property leaves the URL
+ * out.
  *
  * <p>JavaBean for Plexus injection (nested {@code <distribution>} block), plus
  * {@link #set(String)} for the one-line text form.
@@ -32,8 +41,22 @@ public class DistributionCoord extends ArtifactCoord {
     public static final String DEFAULT_ARTIFACT_ID = "glassfish";
     public static final String DEFAULT_TYPE = "zip";
 
-    /** Whether a groupId, artifactId, type or classifier was given, not only a version. */
-    private boolean coordinates;
+    /** The schemes a {@code <url>} takes. */
+    private static final List<String> URL_SCHEMES = List.of("http", "https", "file");
+
+    /** A scheme and a slash, which a version or a GAV never has. */
+    private static final Pattern URL_TEXT = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*:/.*");
+
+    /** The file name of a URL whose path has none. */
+    private static final String UNNAMED = "distribution";
+
+    /** Whether a groupId, artifactId or classifier was given. */
+    private boolean artifact;
+
+    /** Whether a type was given. */
+    private boolean typeGiven;
+
+    private String url;
 
     public DistributionCoord() {
         setGroupId(null);
@@ -52,23 +75,102 @@ public class DistributionCoord extends ArtifactCoord {
 
     @Override
     public void setGroupId(String groupId) {
-        super.setGroupId(coordinate(groupId, DEFAULT_GROUP_ID));
+        artifact |= !isBlank(groupId);
+        super.setGroupId(orDefault(groupId, DEFAULT_GROUP_ID));
     }
 
     @Override
     public void setArtifactId(String artifactId) {
-        super.setArtifactId(coordinate(artifactId, DEFAULT_ARTIFACT_ID));
+        artifact |= !isBlank(artifactId);
+        super.setArtifactId(orDefault(artifactId, DEFAULT_ARTIFACT_ID));
     }
 
     @Override
     public void setType(String type) {
-        super.setType(coordinate(type, DEFAULT_TYPE));
+        typeGiven |= !isBlank(type);
+        super.setType(orDefault(type, DEFAULT_TYPE));
     }
 
     @Override
     public void setClassifier(String classifier) {
-        coordinates |= !isBlank(classifier);
+        artifact |= !isBlank(classifier);
         super.setClassifier(classifier);
+    }
+
+    /**
+     * The type: the one given, else, for a {@link #getUrl() URL}, {@code jar}
+     * when its file name ends in {@code .jar}, as a GlassFish Embedded JAR's
+     * does, and {@code zip} otherwise.
+     */
+    @Override
+    public String getType() {
+        if (url != null && !typeGiven) {
+            return fileName().toLowerCase(Locale.ROOT).endsWith(".jar") ? "jar" : DEFAULT_TYPE;
+        }
+
+        return super.getType();
+    }
+
+    /** The URL to download the distribution from, or {@code null} for Maven coordinates. */
+    public String getUrl() {
+        return url;
+    }
+
+    /** Set the URL to download the distribution from; a blank one leaves it out. */
+    public void setUrl(String url) {
+        this.url = isBlank(url) ? null : url.trim();
+    }
+
+    /** Whether the distribution comes from a {@link #getUrl() URL}, rather than from Maven coordinates. */
+    public boolean hasUrl() {
+        return url != null;
+    }
+
+    /**
+     * The last segment of the {@link #getUrl() URL}'s path, with what a file
+     * name can't hold replaced, or {@code distribution} when the path has
+     * none: what a download, or a staged GlassFish Embedded JAR, is called.
+     */
+    public String fileName() {
+        String path;
+        try {
+            path = new URI(url).getPath();
+        } catch (URISyntaxException e) {
+            path = null;
+        }
+        String name = (path == null) ? "" : path.substring(path.lastIndexOf('/') + 1);
+        name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        return (name.isEmpty() || name.chars().allMatch(c -> c == '.')) ? UNNAMED : name;
+    }
+
+    /**
+     * Fail on a {@link #getUrl() URL} that comes with coordinates, which
+     * would leave it unclear which one to use, or whose scheme isn't
+     * {@code http}, {@code https} or {@code file}. A {@code <type>} may come
+     * with it, for a URL whose file name doesn't tell. Called once Plexus has
+     * set every field, so the order of the elements doesn't matter.
+     *
+     * @throws IllegalArgumentException for such a URL
+     */
+    public void checkUrl() {
+        if (url == null) {
+            return;
+        }
+
+        if (artifact || !isBlank(getVersion())) {
+            throw new IllegalArgumentException("<distribution> takes a <url> or coordinates (<groupId>, "
+                    + "<artifactId>, <version>, <classifier>), not both; got <url>" + url + "</url> and "
+                    + super.toGav());
+        }
+        String scheme;
+        try {
+            scheme = new URI(url).getScheme();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("<distribution> <url> " + url + " isn't a URL: " + e.getMessage(), e);
+        }
+        if (scheme == null || !URL_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("<distribution> takes an http, https or file <url>, not " + url);
+        }
     }
 
     /**
@@ -79,25 +181,30 @@ public class DistributionCoord extends ArtifactCoord {
      * Full ZIP explicitly. The defaults the constructor sets don't count.
      */
     public boolean hasCoordinates() {
-        return coordinates;
+        return artifact || typeGiven;
     }
 
     /**
      * The text form, {@code <distribution>9.0.0</distribution>} or
      * {@code -Dglassfish.distribution=9.0.0}: Maven calls this method when the
-     * element holds text instead of child elements. Takes a bare version, or
+     * element holds text instead of child elements. Takes a bare version,
      * {@code groupId:artifactId:version[:type[:classifier]]} as {@link #toGav()}
-     * prints it.
+     * prints it, or a URL, which has a scheme and a slash, as in
+     * {@code https://} or {@code file:/}.
      */
     public void set(String coordinates) {
+        if (URL_TEXT.matcher(coordinates.trim()).matches()) {
+            setUrl(coordinates);
+            return;
+        }
         String[] parts = coordinates.trim().split(":", -1);
         if (parts.length == 1) {
             setVersion(parts[0]);
             return;
         }
         if (parts.length < 3 || parts.length > 5) {
-            throw new IllegalArgumentException("Expected a version or groupId:artifactId:version[:type[:classifier]], got '"
-                    + coordinates + "'");
+            throw new IllegalArgumentException("Expected a version, groupId:artifactId:version[:type[:classifier]] "
+                    + "or a URL, got '" + coordinates + "'");
         }
         setGroupId(parts[0]);
         setArtifactId(parts[1]);
@@ -112,21 +219,22 @@ public class DistributionCoord extends ArtifactCoord {
      * was not configured, so callers treat it as "no distribution".
      */
     public boolean isEmpty() {
-        return isBlank(getVersion())
+        return url == null
+                && isBlank(getVersion())
                 && isBlank(getClassifier())
                 && DEFAULT_GROUP_ID.equals(getGroupId())
                 && DEFAULT_ARTIFACT_ID.equals(getArtifactId())
                 && DEFAULT_TYPE.equals(getType());
     }
 
-    /** {@code value}, recorded as a given coordinate, or {@code defaultValue} when it's blank. */
-    private String coordinate(String value, String defaultValue) {
-        if (isBlank(value)) {
-            return defaultValue;
-        }
+    /** The {@link #getUrl() URL}, or else the coordinates, for messages and the staging marker. */
+    @Override
+    public String toGav() {
+        return (url != null) ? url : super.toGav();
+    }
 
-        coordinates = true;
-        return value;
+    private static String orDefault(String value, String defaultValue) {
+        return isBlank(value) ? defaultValue : value;
     }
 
     private static boolean isBlank(String value) {

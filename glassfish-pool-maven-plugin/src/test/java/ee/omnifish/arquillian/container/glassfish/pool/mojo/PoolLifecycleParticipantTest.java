@@ -239,6 +239,33 @@ class PoolLifecycleParticipantTest {
         assertFalse(PoolLifecycleParticipant.isInProcess(configured("embeddedMode", "command-line"), properties));
     }
 
+    /** Without an edition, a JAR distribution, as a URL, as text or as its property, implies an Embedded one. */
+    @Test
+    void aJarDistributionWithoutAnEditionIsHostedInProcess() {
+        String jar = "https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
+                + "glassfish-embedded-all-9.0.0-M4.jar";
+        Plugin url = configured("embeddedMode", "in-process");
+        Xpp3Dom distribution = new Xpp3Dom("distribution");
+        Xpp3Dom urlElement = new Xpp3Dom("url");
+        urlElement.setValue(jar);
+        distribution.addChild(urlElement);
+        ((Xpp3Dom) url.getConfiguration()).addChild(distribution);
+        Properties none = new Properties();
+
+        assertTrue(PoolLifecycleParticipant.isInProcess(url, none));
+        assertTrue(PoolLifecycleParticipant.isInProcess(configured("distribution", jar, "embeddedMode", "in-process"),
+                none));
+        Properties properties = new Properties();
+        properties.setProperty("gf.pool.distribution", jar);
+        properties.setProperty("gf.pool.embeddedMode", "in-process");
+        assertTrue(PoolLifecycleParticipant.isInProcess(new Plugin(), properties));
+
+        assertFalse(PoolLifecycleParticipant.isInProcess(configured("distribution", "https://example.org/gf.zip",
+                "embeddedMode", "in-process"), none));
+        assertFalse(PoolLifecycleParticipant.isInProcess(configured("edition", "full", "distribution", jar,
+                "embeddedMode", "in-process"), none));
+    }
+
     /**
      * Failsafe forks with GlassFish's module options, which up sets after
      * this, and failsafe replaces when it forks. Without an argLine of its

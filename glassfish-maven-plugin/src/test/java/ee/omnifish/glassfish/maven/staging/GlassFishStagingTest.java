@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -509,6 +510,74 @@ class GlassFishStagingTest {
         assertThat(GlassFishStaging.stagedJar(stage, embedded()), equalTo(staged));
         assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
         assertThat(Files.exists(stage.resolve("org")), is(false));
+    }
+
+    /** One from a URL is named after the URL's file name, as the JAR that a URL without one gives is. */
+    @Test
+    void anEmbeddedJarFromAUrlIsCopiedUnderItsFileName(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        DistributionCoord fromUrl = new DistributionCoord();
+        fromUrl.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
+                + "glassfish-embedded-all-9.0.0-M4.jar");
+        DistributionCoord typed = new DistributionCoord();
+        typed.setUrl("https://example.org/download?id=123");
+        typed.setType("jar");
+
+        GlassFishStaging.stage(new StageSpec(stage, fromUrl, false, null, null, List.of(), false), coord -> jar);
+
+        assertThat(Files.readAllBytes(stage.resolve("glassfish-embedded-all-9.0.0-M4.jar")),
+                equalTo(Files.readAllBytes(jar)));
+        assertThat(GlassFishStaging.stagedJar(stage, typed), equalTo(stage.resolve("download.jar")));
+    }
+
+    /** Staging afresh empties the stage directory, so a source in it would be gone before it's copied. */
+    @Test
+    void aSourceInTheStageDirectoryFailsAndIsKept(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        GlassFishStaging.stage(embeddedSpec(stage, CertImport.NONE), coord -> jar);
+        Path staged = stage.resolve("glassfish-embedded-all-9.0.0.jar");
+        DistributionCoord fromStage = new DistributionCoord();
+        fromStage.setUrl(staged.toUri().toString());
+
+        IOException e = assertThrows(IOException.class, () -> GlassFishStaging.stage(
+                new StageSpec(stage, fromStage, false, null, null, List.of(), false), coord -> staged));
+
+        assertThat(e.getMessage(), equalTo(staged.toUri() + " is in " + stage + ", which staging empties to stage it "
+                + "afresh. Move it elsewhere, or point the stage directory elsewhere."));
+        assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
+    }
+
+    /**
+     * A symbolic link in the stage directory goes with the rest, whatever it
+     * points to, so it fails as well, before the staged install goes.
+     */
+    @Test
+    void aSourceLinkedFromTheStageDirectoryFailsAndTheStagedInstallStays(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        GlassFishStaging.stage(embeddedSpec(stage, CertImport.NONE), coord -> jar);
+        Path staged = stage.resolve("glassfish-embedded-all-9.0.0.jar");
+        Path marker = stage.resolve(".staging-glassfish.properties");
+        String stagedMarker = Files.readString(marker);
+        Path nightly = zip(tmp.resolve("elsewhere"), "org/glassfish/runnablejar/UberMain.class", "nightly");
+        Path link = stage.resolve("nightly.jar");
+        try {
+            Files.createSymbolicLink(link, nightly);
+        } catch (UnsupportedOperationException | IOException e) {
+            assumeTrue(false, "No symbolic links here: " + e);
+        }
+        DistributionCoord fromLink = new DistributionCoord();
+        fromLink.setUrl(link.toUri().toString());
+
+        IOException e = assertThrows(IOException.class, () -> GlassFishStaging.stage(
+                new StageSpec(stage, fromLink, false, null, null, List.of(), false), coord -> link));
+
+        assertThat(e.getMessage(), containsString(" is in " + stage + ", which staging empties"));
+        assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
+        assertThat(Files.readString(marker), equalTo(stagedMarker));
+        assertThat(Files.exists(nightly), is(true));
     }
 
     @Test

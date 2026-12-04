@@ -11,6 +11,12 @@ import org.junit.jupiter.api.Test;
 
 class DistributionCoordTest {
 
+    private static final String NIGHTLY =
+            "https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip";
+
+    private static final String EMBEDDED_JAR = "https://repo1.maven.org/maven2/org/glassfish/main/extras/"
+            + "glassfish-embedded-all/9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar";
+
     @Test
     void versionOnlyResolvesToEclipseGlassFishZip() {
         DistributionCoord dist = new DistributionCoord();
@@ -87,6 +93,64 @@ class DistributionCoordTest {
     }
 
     @Test
+    void aUrlIsTheDistribution() {
+        DistributionCoord dist = new DistributionCoord();
+        dist.setUrl(" " + NIGHTLY + " ");
+
+        assertThat(dist.hasUrl(), equalTo(true));
+        assertThat(dist.getUrl(), equalTo(NIGHTLY));
+        assertThat(dist.toGav(), equalTo(NIGHTLY));
+        assertThat(dist.getType(), equalTo("zip"));
+        assertThat(dist.fileName(), equalTo("glassfish-8.0.6-SNAPSHOT-nightly.zip"));
+        assertThat(dist.isEmpty(), equalTo(false));
+    }
+
+    /** So {@code <url>${glassfish.url}</url>} with the property empty leaves the version to say what's staged. */
+    @Test
+    void aBlankUrlIsLeftOut() {
+        DistributionCoord dist = new DistributionCoord();
+        dist.setUrl(" ");
+
+        assertThat(dist.hasUrl(), equalTo(false));
+        assertThat(dist.isEmpty(), equalTo(true));
+    }
+
+    @Test
+    void aUrlsFileNameTellsAJarFromAZip() {
+        assertThat(url(EMBEDDED_JAR).getType(), equalTo("jar"));
+        assertThat(url(EMBEDDED_JAR).fileName(), equalTo("glassfish-embedded-all-9.0.0-M4.jar"));
+        assertThat(url("file:/builds/GLASSFISH.JAR").getType(), equalTo("jar"));
+        assertThat(url("https://example.org/download?id=123").getType(), equalTo("zip"));
+        assertThat(url("https://example.org/download?id=123").fileName(), equalTo("download"));
+        assertThat(url("https://example.org/").fileName(), equalTo("distribution"));
+        assertThat(url("https://example.org/glassfish%20nightly.zip").fileName(), equalTo("glassfish_nightly.zip"));
+    }
+
+    @Test
+    void aGivenTypeWinsOverTheFileNameInEitherOrder() {
+        DistributionCoord typeFirst = new DistributionCoord();
+        typeFirst.setType("jar");
+        typeFirst.setUrl("https://example.org/download?id=123");
+        DistributionCoord urlFirst = url(EMBEDDED_JAR);
+        urlFirst.setType("zip");
+
+        assertThat(typeFirst.getType(), equalTo("jar"));
+        assertThat(urlFirst.getType(), equalTo("zip"));
+    }
+
+    @Test
+    void textFormTakesAUrl() {
+        DistributionCoord https = new DistributionCoord();
+        https.set(" " + NIGHTLY);
+        DistributionCoord file = new DistributionCoord();
+        file.set("file:/builds/glassfish.zip");
+
+        assertThat(https.getUrl(), equalTo(NIGHTLY));
+        assertThat(https.getVersion(), equalTo(null));
+        assertThat(file.getUrl(), equalTo("file:/builds/glassfish.zip"));
+    }
+
+    @Test
     void onlyDefaultsCountAsEmpty() {
         DistributionCoord versioned = new DistributionCoord();
         versioned.setVersion("9.0.0");
@@ -96,5 +160,11 @@ class DistributionCoordTest {
         assertThat(new DistributionCoord().isEmpty(), equalTo(true));
         assertThat(versioned.isEmpty(), equalTo(false));
         assertThat(payaraWithoutVersion.isEmpty(), equalTo(false));
+    }
+
+    private static DistributionCoord url(String url) {
+        DistributionCoord dist = new DistributionCoord();
+        dist.setUrl(url);
+        return dist;
     }
 }

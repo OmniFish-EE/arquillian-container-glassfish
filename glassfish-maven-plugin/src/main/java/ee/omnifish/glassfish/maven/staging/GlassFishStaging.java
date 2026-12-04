@@ -13,6 +13,7 @@ package ee.omnifish.glassfish.maven.staging;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.KeyStore;
+import java.security.DigestInputStream;
 import java.security.KeyStoreException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -31,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -210,6 +213,8 @@ public final class GlassFishStaging {
                     + "the stage directory elsewhere.");
         }
 
+        requireOutside(zip, stageDir, gav);
+
         // A marker without a fingerprint claims the directory, so a staging
         // interrupted from here on is redone by the next run.
         Files.createDirectories(stageDir);
@@ -234,6 +239,32 @@ public final class GlassFishStaging {
     }
 
     /**
+     * Fail when {@code source}, the distribution's file, lies in
+     * {@code stageDir}, which staging is about to empty, before it touches
+     * anything: as a {@code file:} URL to a JAR staged there before can give
+     * it. Also when it's a symbolic link there, or reached through one, which
+     * would go with the rest, whatever it points to; and when it's a link
+     * elsewhere to a file there.
+     */
+    private static void requireOutside(Path source, Path stageDir, String gav) throws IOException {
+        if (!Files.isDirectory(stageDir)) {
+            return;
+        }
+
+        Path given = source.toAbsolutePath().normalize();
+        List<Path> sources = new ArrayList<>(List.of(given, source.toRealPath()));
+        if (given.getParent() != null) {
+            // The link itself, where its directory really is.
+            sources.add(given.getParent().toRealPath().resolve(given.getFileName()));
+        }
+        List<Path> stages = List.of(stageDir.toAbsolutePath().normalize(), stageDir.toRealPath());
+        if (sources.stream().anyMatch(path -> stages.stream().anyMatch(path::startsWith))) {
+            throw new IOException(gav + " is in " + stageDir + ", which staging empties to stage it afresh. Move it "
+                    + "elsewhere, or point the stage directory elsewhere.");
+        }
+    }
+
+    /**
      * The install root staged in {@code stageDir}, as its marker records it,
      * or {@code null} without one. It's where a domain {@code glassfish:start}
      * started runs from, also after the pom names another distribution, which
@@ -248,9 +279,15 @@ public final class GlassFishStaging {
     /**
      * Where staging copies the GlassFish Embedded JAR {@code jar}:
      * {@code stageDir/<artifactId>-<version>[-<classifier>].jar}, whatever
-     * the file in the local repository is called, as for a snapshot.
+     * the file in the local repository is called, as for a snapshot. One
+     * from a URL is named after the URL's file name, with {@code .jar} added
+     * when it lacks it.
      */
     public static Path stagedJar(Path stageDir, ArtifactCoord jar) {
+        if (fromUrl(jar)) {
+            String name = ((DistributionCoord) jar).fileName();
+            return stageDir.resolve(name.toLowerCase(Locale.ROOT).endsWith(".jar") ? name : name + ".jar");
+        }
         String classifier = (jar.getClassifier() == null || jar.getClassifier().isEmpty()) ? ""
                 : "-" + jar.getClassifier();
         return stageDir.resolve(jar.getArtifactId() + "-" + jar.getVersion() + classifier + ".jar");
@@ -307,11 +344,15 @@ public final class GlassFishStaging {
      * default truststore is found from it. Zips and jars are identified by
      * size and modification time, so a rebuilt one counts as changed.
      * Certificates are small, so their content counts, whatever their
-     * timestamps.
+     * timestamps. A distribution from a URL also counts its type, which the
+     * URL's file name or {@code <type>} gives, and counts by its content; see
+     * {@link #contentIdentity}.
      */
     private static String fingerprint(StageSpec spec, Path zip, ArtifactResolver resolver) throws IOException {
         List<String> inputs = new ArrayList<>();
-        inputs.add("distribution " + spec.distribution().toGav() + " " + identity(zip));
+        ArtifactCoord distribution = spec.distribution();
+        inputs.add("distribution " + distribution.toGav() + (fromUrl(distribution)
+                ? " as " + distribution.getType() + " " + contentIdentity(zip) : " " + identity(zip)));
         inputs.add("home " + spec.home());
         if (!spec.overlaySkip() && !spec.overlays().isEmpty()) {
             inputs.add("overlays into " + spec.overlayTargetDir());
@@ -342,13 +383,37 @@ public final class GlassFishStaging {
         return sha256(String.join("\n", inputs).getBytes(StandardCharsets.UTF_8));
     }
 
+    /** Whether {@code distribution} comes from a URL, rather than from Maven coordinates. */
+    private static boolean fromUrl(ArtifactCoord distribution) {
+        return distribution instanceof DistributionCoord && ((DistributionCoord) distribution).hasUrl();
+    }
+
     private static String identity(Path file) throws IOException {
         return Files.size(file) + " bytes, modified " + Files.getLastModifiedTime(file).toMillis();
     }
 
+    /**
+     * A distribution from a URL, by its SHA-256: every build downloads it
+     * afresh into the {@code target} of the directory it runs in, so the
+     * same bytes arrive with a newer modification time, and for a build in
+     * a sibling module, which shares the pool's stage directory, in a file
+     * of its own.
+     */
+    private static String contentIdentity(Path file) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return "sha-256 " + String.format("%064x", new BigInteger(1, digest.digest()));
+    }
+
     private static String sha256(byte[] bytes) {
+        return String.format("%064x", new BigInteger(1, sha256().digest(bytes)));
+    }
+
+    private static MessageDigest sha256() {
         try {
-            return String.format("%064x", new BigInteger(1, MessageDigest.getInstance("SHA-256").digest(bytes)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("Every JDK has SHA-256", e);
         }
