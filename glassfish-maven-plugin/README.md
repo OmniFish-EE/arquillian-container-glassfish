@@ -256,9 +256,10 @@ that builds once and is torn down has no use for a cache anyway.
 
 - Every module of the build gets the file the build downloaded, also with
   `-T`.
-- When the download has the bytes of the one an earlier build left, which
-  `mvn clean` didn't remove, that file stays as it is, and so does the
-  staged install. A new nightly is staged afresh.
+- The staged install counts the download by its content: the same bytes
+  downloaded again, by a later build, or by one in a sibling module that
+  shares the pool's stage directory, leave it alone. A new nightly is staged
+  afresh.
 - Redirects are followed, except from `https` to `http`.
 - A download that isn't a ZIP or a JAR, such as an error page, or that
   breaks off, fails the build, and leaves an earlier build's download as it

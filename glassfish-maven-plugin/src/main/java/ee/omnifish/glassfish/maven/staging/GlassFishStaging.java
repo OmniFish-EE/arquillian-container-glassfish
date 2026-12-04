@@ -13,6 +13,7 @@ package ee.omnifish.glassfish.maven.staging;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.KeyStore;
+import java.security.DigestInputStream;
 import java.security.KeyStoreException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -343,14 +345,14 @@ public final class GlassFishStaging {
      * size and modification time, so a rebuilt one counts as changed.
      * Certificates are small, so their content counts, whatever their
      * timestamps. A distribution from a URL also counts its type, which the
-     * URL's file name or {@code <type>} gives. A download that has the bytes
-     * of the one before keeps its file, and so its modification time.
+     * URL's file name or {@code <type>} gives, and counts by its content; see
+     * {@link #contentIdentity}.
      */
     private static String fingerprint(StageSpec spec, Path zip, ArtifactResolver resolver) throws IOException {
         List<String> inputs = new ArrayList<>();
         ArtifactCoord distribution = spec.distribution();
-        String type = fromUrl(distribution) ? " as " + distribution.getType() : "";
-        inputs.add("distribution " + distribution.toGav() + type + " " + identity(zip));
+        inputs.add("distribution " + distribution.toGav() + (fromUrl(distribution)
+                ? " as " + distribution.getType() + " " + contentIdentity(zip) : " " + identity(zip)));
         inputs.add("home " + spec.home());
         if (!spec.overlaySkip() && !spec.overlays().isEmpty()) {
             inputs.add("overlays into " + spec.overlayTargetDir());
@@ -390,9 +392,28 @@ public final class GlassFishStaging {
         return Files.size(file) + " bytes, modified " + Files.getLastModifiedTime(file).toMillis();
     }
 
+    /**
+     * A distribution from a URL, by its SHA-256: every build downloads it
+     * afresh into the {@code target} of the directory it runs in, so the
+     * same bytes arrive with a newer modification time, and for a build in
+     * a sibling module, which shares the pool's stage directory, in a file
+     * of its own.
+     */
+    private static String contentIdentity(Path file) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return "sha-256 " + String.format("%064x", new BigInteger(1, digest.digest()));
+    }
+
     private static String sha256(byte[] bytes) {
+        return String.format("%064x", new BigInteger(1, sha256().digest(bytes)));
+    }
+
+    private static MessageDigest sha256() {
         try {
-            return String.format("%064x", new BigInteger(1, MessageDigest.getInstance("SHA-256").digest(bytes)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("Every JDK has SHA-256", e);
         }

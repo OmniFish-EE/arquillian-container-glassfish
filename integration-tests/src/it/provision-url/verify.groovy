@@ -86,20 +86,29 @@ try {
     assert first.contains("Downloading ${zipUrl}")
     assert first.contains("Unpacking ${zipUrl} to ")
     assert properties(marker).getProperty('distribution') == zipUrl
-    def zipDownload = downloadOf(basedir, zipUrl)
-    assert zipDownload.size() == files[zipPath].size()
-    def downloaded = zipDownload.lastModified()
+    assert downloadOf(basedir, zipUrl).size() == files[zipPath].size()
     def staged = marker.text
 
-    // 2. Again: downloaded again, and with the same bytes, the earlier file stays, so the install isn't staged again.
+    // 2. Again: downloaded again, and with the same bytes, the install isn't staged again.
     def second = maven(basedir, 'url-again', ["-Dprovision.url=${zipUrl}".toString(), 'glassfish:provision'])
     assert second.contains("Downloading ${zipUrl}")
-    assert second.contains(', unchanged since an earlier build downloaded it')
-    assert zipDownload.lastModified() == downloaded
     assert !second.contains('Unpacking')
     assert marker.text == staged
 
-    // 3. The pool, from GlassFish Embedded's JAR at a URL, by -Dgf.pool.distribution: staged under the URL's file
+    // 3. From another directory, as a sibling module that shares the stage directory: a download of its own, with the
+    // same bytes and a newer modification time, leaves the install alone. Without a pom, through the plugin's full
+    // name, which, unlike its prefix, needs no <pluginGroups>.
+    def goal = "ee.omnifish.glassfish:glassfish-maven-plugin:${pluginVersion}:provision".toString()
+    def sibling = new File(basedir, 'sibling')
+    sibling.mkdirs()
+    def fromSibling = maven(sibling, 'sibling', ["-Dglassfish.distribution=${zipUrl}".toString(),
+            "-Dglassfish.stageDir=${new File(basedir, 'target/dist')}".toString(), goal])
+    assert fromSibling.contains("Downloading ${zipUrl}")
+    assert downloadOf(sibling, zipUrl).lastModified() >= downloadOf(basedir, zipUrl).lastModified()
+    assert !fromSibling.contains('Unpacking')
+    assert marker.text == staged
+
+    // 4. The pool, from GlassFish Embedded's JAR at a URL, by -Dgf.pool.distribution: staged under the URL's file
     // name, which the pool's description of what its slots run names.
     def pool = maven(basedir, 'pool-url', ["-Dgf.pool.distribution=${jarUrl}".toString(), 'glassfish-pool:provision'])
     assert pool.contains("Downloading ${jarUrl}")
@@ -109,10 +118,8 @@ try {
     assert new File(embedded.getProperty('jar')).canonicalFile == jar.canonicalFile
     assert jar.size() == files[jarPath].size()
 
-    // 4. Without a pom, by the text form of <distribution>, through the plugin's full name, which, unlike its
-    // prefix, needs no <pluginGroups>. Each downloads into its own directory's target. The JAR needs no edition: only
-    // GlassFish Embedded runs it.
-    def goal = "ee.omnifish.glassfish:glassfish-maven-plugin:${pluginVersion}:provision".toString()
+    // 5. Without a pom, by the text form of <distribution>, each into its own directory's target and stage
+    // directory. The JAR needs no edition: only GlassFish Embedded runs it.
     def zipDir = new File(basedir, 'no-pom-zip')
     zipDir.mkdirs()
     def noPomZip = maven(zipDir, 'no-pom-zip', ["-Dglassfish.distribution=${zipUrl}".toString(), goal])
@@ -130,7 +137,7 @@ try {
     assert new File(jarDir, "target/dist/glassfish-embedded-all-${glassfishVersion}.jar").file
 
     // Each build downloaded each URL it used once, in full: nothing is kept for later builds to ask about.
-    assert requests == [zipPath, zipPath, jarPath, zipPath, jarPath]
+    assert requests == [zipPath, zipPath, zipPath, jarPath, zipPath, jarPath]
 } finally {
     server.stop(0)
 }

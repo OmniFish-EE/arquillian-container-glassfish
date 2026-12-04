@@ -140,25 +140,6 @@ class DistributionDownloadTest {
         assertThat(entries(second.getParent()), contains(second.getFileName().toString()));
     }
 
-    /**
-     * A download with the bytes of the one an earlier build left keeps that
-     * file, its modification time included, so the staging's fingerprint
-     * doesn't change.
-     */
-    @Test
-    void theSameBytesKeepTheEarlierFile() throws Exception {
-        Path first = download(new DefaultSessionData()).resolve(url(NIGHTLY));
-        FileTime earlier = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
-        Files.setLastModifiedTime(first, earlier);
-
-        Path second = download(new DefaultSessionData()).resolve(url(NIGHTLY));
-
-        assertThat(second, equalTo(first));
-        assertThat(Files.getLastModifiedTime(second), equalTo(earlier));
-        assertThat(log.infos, hasItem(containsString(", unchanged since an earlier build downloaded it")));
-        assertThat(entries(second.getParent()), contains(second.getFileName().toString()));
-    }
-
     /** Two URLs with the same file name each get a directory of their own. */
     @Test
     void urlsWithTheSameFileNameDontMeet() throws Exception {
@@ -313,9 +294,45 @@ class DistributionDownloadTest {
         assertThat(server.requests, contains(NIGHTLY, NIGHTLY, NIGHTLY));
     }
 
+    /**
+     * A build in a sibling module, which runs in a directory of its own, and
+     * so downloads into its own target, but shares the pool's stage
+     * directory: the same bytes, in another file, with a newer modification
+     * time, leave the install alone, and a new nightly stages it afresh.
+     */
+    @Test
+    void aSiblingModulesDownloadOfTheSameBytesLeavesTheSharedStageAlone() throws Exception {
+        Path stage = tmp.resolve("stage");
+        Path moduleA = tmp.resolve("module-a/target/glassfish-downloads");
+        Path moduleB = tmp.resolve("module-b/target/glassfish-downloads");
+        stage(stage, moduleA);
+        try (Stream<Path> files = Files.walk(moduleA)) {
+            for (Path file : files.collect(Collectors.toList())) {
+                Files.setLastModifiedTime(file, FileTime.from(Instant.parse("2026-01-01T00:00:00Z")));
+            }
+        }
+        Path dropped = Files.writeString(stage.resolve("glassfish8/dropped.txt"), "dropped");
+
+        stage(stage, moduleB);
+        boolean kept = Files.exists(dropped);
+        server.body = zip("glassfish8", "nightly B");
+        stage(stage, moduleB);
+
+        assertThat(kept, is(true));
+        assertThat(Files.readString(stage.resolve("glassfish8/marker.txt")), equalTo("nightly B"));
+        assertThat(server.requests, contains(NIGHTLY, NIGHTLY, NIGHTLY));
+    }
+
     /** Stage the nightly in a build of its own. */
     private void stage(Path stage) throws Exception {
-        Stager stager = new Stager(NO_ARTIFACTS, download(new DefaultSessionData()), log);
+        stage(stage, downloads());
+    }
+
+    /** Stage the nightly in a build of its own, which downloads into {@code downloads}. */
+    private void stage(Path stage, Path downloads) throws Exception {
+        DistributionDownload download = new DistributionDownload(downloads, false, new DefaultSessionData(),
+                uri -> DistributionDownload.client(null), log);
+        Stager stager = new Stager(NO_ARTIFACTS, download, log);
         StageSpec spec = stager.spec(url(NIGHTLY), stage.toFile(), false, null, null, null, false, CertImport.NONE,
                 "<home>");
         stager.stage(spec);

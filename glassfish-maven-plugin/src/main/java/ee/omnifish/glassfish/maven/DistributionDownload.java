@@ -18,7 +18,6 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.io.OutputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -31,7 +30,6 @@ import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -64,10 +62,9 @@ import ee.omnifish.glassfish.maven.staging.DistributionCoord;
  * a URL in a Maven invocation downloads it, and records that in the
  * session's data, which every module shares, as both plugins do. So every
  * later one, finding the install root or unpacking it, gets the same file
- * without asking again. A download with the bytes of the file an earlier
- * build left, which {@code mvn clean} didn't remove, leaves that file as it
- * is, modification time included, so the staging's fingerprint doesn't
- * change, and the install isn't staged again.
+ * without asking again. Staging counts a download by its content, so the
+ * same bytes downloaded again, also by a build in a sibling module, don't
+ * stage the install again.
  *
  * <p>Redirects are followed one hop at a time, each through the proxy for its
  * own host. Offline, the file an earlier build left is used, if there's one.
@@ -168,37 +165,29 @@ final class DistributionDownload {
     }
 
     /**
-     * Download {@code body} to {@code file}, unless it has the bytes of the
-     * file an earlier build left there, which then stays as it is. Anything
-     * but a ZIP, as which a JAR counts too, fails, as for an error page or a
-     * cut-off download, and leaves {@code file} as it was.
+     * Download {@code body} to {@code file}. Anything but a ZIP, as which a
+     * JAR counts too, fails, as for an error page or a cut-off download, and
+     * leaves an earlier build's {@code file} as it was.
      */
     private void download(URI uri, HttpResponse<InputStream> response, InputStream body, Path file)
             throws IOException {
         OptionalLong length = response.headers().firstValueAsLong("Content-Length");
         log.info("Downloading " + uri + (length.isPresent() ? " (" + megabytes(length.getAsLong()) + ")" : ""));
         long start = System.nanoTime();
-        MessageDigest digest = sha256();
         Files.createDirectories(file.getParent());
         // Of its own, as another Maven in this directory may download it too; not a temporary file, whose
         // permissions the umask doesn't set.
         Path part = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".part");
         try {
-            long size = Files.copy(new DigestInputStream(body, digest), part);
+            long size = Files.copy(body, part);
             if (length.isPresent() && size != length.getAsLong()) {
                 throw new IOException("Downloading " + uri + " failed: it ended after " + size + " of "
                         + length.getAsLong() + " bytes");
             }
             requireZip(uri, part);
 
-            String took = " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds() + " s";
-            if (sameBytes(file, size, digest.digest())) {
-                log.info("Downloaded " + uri + took + ", unchanged since an earlier build downloaded it");
-                return;
-            }
-
             Files.move(part, file, REPLACE_EXISTING, ATOMIC_MOVE);
-            log.info("Downloaded " + uri + took);
+            log.info("Downloaded " + uri + " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds() + " s");
         } finally {
             Files.deleteIfExists(part);
         }
@@ -263,19 +252,6 @@ final class DistributionDownload {
         } catch (IOException e) {
             throw new IOException("Downloading " + uri + " failed: " + e, e);
         }
-    }
-
-    /** Whether {@code file} exists, with {@code size} bytes, whose SHA-256 is {@code sha256}. */
-    private static boolean sameBytes(Path file, long size, byte[] sha256) throws IOException {
-        if (!Files.isRegularFile(file) || Files.size(file) != size) {
-            return false;
-        }
-
-        MessageDigest digest = sha256();
-        try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
-            in.transferTo(OutputStream.nullOutputStream());
-        }
-        return MessageDigest.isEqual(digest.digest(), sha256);
     }
 
     /** {@code uri}'s file, which must exist. */
