@@ -149,7 +149,9 @@ final class EmbeddedSlotDeployer {
             return metaData(secure ? ports.https() : ports.http(), secure, child.servlets());
         } catch (StartFailedException e) {
             undo(id, entry, lease, own, child, log, workDir, e);
-            throw new DeploymentException(e.getMessage() + ", on pool slot " + slot + ". Its last lines, of "
+            // The cause says GlassFish's message too: a transformer, as the CDI TCK's, reads the root cause.
+            throw new DeploymentException("Could not deploy " + archive.getName() + " on GlassFish Embedded, on pool "
+                    + "slot " + slot + ": " + e.getMessage() + "\nIts last lines, of "
                     + lease.slotDir().resolve(LOG_FILE) + ":\n" + String.join("\n", e.lastLines()), e);
         } catch (IOException | RuntimeException | Error e) {
             undo(id, entry, lease, own, child, log, workDir, e);

@@ -718,7 +718,9 @@ JVM leases, and the undeploy ends that child.
 - **The log:** each child's output goes to `slot-N/glassfish-embedded.log`,
   which the slot's next child replaces, and with
   `glassfish.serverLogToConsole`, to the console too. A start that fails
-  says its last lines.
+  says its last lines, and when a command, such as the deploy, failed,
+  GlassFish's message, also as the root cause, where a
+  `DeploymentExceptionTransformer`, such as the CDI TCK's, looks for it.
 - **A child its test JVM left:** a test JVM that dies, as on a fork's
   timeout, can leave its child running. The stage directory records each
   child, with its slot, and the slot names that stage directory, so the

@@ -1,0 +1,143 @@
+GlassFish will start now. Welcome!
+Cannot find javadb client jar file, derby jdbc driver will not be available by default: DerbyDB home is not set.
+Authorization Service has successfully initialized.
+Loaded embedded server named: server
+HV000001: Hibernate Validator 9.1.4.Final
+Setting system property org.glassfish.embeddable.autoDelete from GlassFish properties, it doesn't match any known property
+Grizzly Framework 5.0.3 started in: 19 ms - bound to [/0.0.0.0:8080]
+Network listener https-listener on port 0 disabled per domain.xml
+Admin Console Adapter: context root: /admin
+Admin Console Adapter: context root: /admin
+Admin Console Adapter: context root: /admin
+GlassFish  (commit: null) startup time: Embedded (700 ms), startup services (299 ms), total (999 ms)
+No JMS RA installation RAR found on path /tmp/gfembed9273086340820896658/lib/install/applications/jmsra/imqjmsra.rar. Nothing for upgrade.
+JMXStartupService has disabled JMXConnector system
+Loading policy provider org.glassfish.exousia.modules.def.DefaultPolicy.
+Entering Security Startup Service.
+Realm [admin-realm] of classtype [com.sun.enterprise.security.auth.realm.file.FileRealm] successfully created.
+Realm [file] of classtype [com.sun.enterprise.security.auth.realm.file.FileRealm] successfully created.
+Realm [certificate] of classtype [com.sun.enterprise.security.auth.realm.certificate.CertificateRealm] successfully created.
+Security Service(s) started successfully.
+The GlassFishLogHandler was not found, returning null
+Created HTTP listener http-listener on host/port 0.0.0.0:8080
+Error adding HttpProbes. NetworkListener https-listeners GrizzlyProxy is NULL
+Created virtual server server
+Setting JAAS app name glassfish-web
+Virtual server server loaded default web module 
+close(), this:
+org.glassfish.web.loader.WebappClassLoader@6242ae3b[name=broken], urls=[
+file:/tmp/gfembed9273086340820896658/applications/broken/WEB-INF/classes/
+file:/tmp/gfembed9273086340820896658/generated/ejb/broken/
+][delegate=true, context=broken, status=RUNNING, antiJARLocking=false, repositories=RepositoryManager[WEB-INF/classes/], notFound.size=35, pathTimestamps.size=0, resourceEntryCache.size=0]
+WELD-000900: 6.0.4 (Final)
+Enabling Weld for ApplicationInfo[name=broken]
+WELD-000411: Observer method [BackedAnnotatedMethod] public org.glassfish.jersey.ext.cdi1x.internal.ProcessAllAnnotatedTypes.processAnnotatedType(@Observes ProcessAnnotatedType<?>, BeanManager) receives events for all annotated types. Consider restricting events using @WithAnnotations or a generic type with bounds.
+Exception during lifecycle processing
+org.glassfish.deployment.common.DeploymentException: CDI deployment failure: WELD-001409: Ambiguous dependencies for type Svc with qualifiers @Default
+  at injection point [BackedAnnotatedField] @Inject broken.Client.svc
+  at broken.Client.svc(Client.java:0)
+  Possible dependencies: 
+  - Managed Bean [class broken.A] with qualifiers [@Any @Default],
+  - Managed Bean [class broken.B] with qualifiers [@Any @Default]
+
+	at org.glassfish.weld.WeldDeployer.enable(WeldDeployer.java:409)
+	at org.glassfish.weld.WeldDeployer.event(WeldDeployer.java:363)
+	at org.glassfish.kernel.event.EventsImpl$Listener.event(EventsImpl.java:185)
+	at org.glassfish.kernel.event.EventsImpl.send(EventsImpl.java:142)
+	at org.glassfish.internal.data.ModuleInfo.sendEvent(ModuleInfo.java:95)
+	at org.glassfish.internal.data.ApplicationInfo.load(ApplicationInfo.java:324)
+	at com.sun.enterprise.v3.server.ApplicationLifecycle.deploy(ApplicationLifecycle.java:560)
+	at com.sun.enterprise.v3.server.ApplicationLifecycle.deploy(ApplicationLifecycle.java:286)
+	at org.glassfish.deployment.admin.DeployCommand.execute(DeployCommand.java:475)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl$1$1.run(CommandRunnerImpl.java:541)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl$1$1.run(CommandRunnerImpl.java:537)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:400)
+	at java.base/javax.security.auth.Subject.doAs(Subject.java:453)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl$1.execute(CommandRunnerImpl.java:537)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl$2.run(CommandRunnerImpl.java:566)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl$2.run(CommandRunnerImpl.java:558)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:400)
+	at java.base/javax.security.auth.Subject.doAs(Subject.java:453)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl.doCommand(CommandRunnerImpl.java:558)
+	at com.sun.enterprise.v3.admin.CommandRunnerImpl.doCommand(CommandRunnerImpl.java:1425)
+	at com.sun.enterprise.v3.admin.CommandRunnerExecutionContext.execute(CommandRunnerExecutionContext.java:185)
+	at com.sun.enterprise.v3.admin.CommandRunnerExecutionContext.execute(CommandRunnerExecutionContext.java:164)
+	at com.sun.enterprise.v3.admin.CommandRunnerExecutionContext.execute(CommandRunnerExecutionContext.java:157)
+	at com.sun.enterprise.v3.admin.CommandRunnerExecutionContext.execute(CommandRunnerExecutionContext.java:47)
+	at com.sun.enterprise.admin.cli.embeddable.CommandExecutorImpl.executeCommand(CommandExecutorImpl.java:145)
+	at com.sun.enterprise.admin.cli.embeddable.CommandExecutorImpl.run(CommandExecutorImpl.java:73)
+	at org.glassfish.runnablejar.UberMain.executeCommandFromString(UberMain.java:225)
+	at org.glassfish.runnablejar.UberMain.run(UberMain.java:136)
+	at org.glassfish.runnablejar.UberMain.main(UberMain.java:100)
+Caused by: org.jboss.weld.exceptions.DeploymentException: WELD-001409: Ambiguous dependencies for type Svc with qualifiers @Default
+  at injection point [BackedAnnotatedField] @Inject broken.Client.svc
+  at broken.Client.svc(Client.java:0)
+  Possible dependencies: 
+  - Managed Bean [class broken.A] with qualifiers [@Any @Default],
+  - Managed Bean [class broken.B] with qualifiers [@Any @Default]
+
+	at org.jboss.weld.bootstrap.Validator.validateInjectionPointForDeploymentProblems(Validator.java:405)
+	at org.jboss.weld.bootstrap.Validator.validateInjectionPoint(Validator.java:312)
+	at org.jboss.weld.bootstrap.Validator.validateGeneralBean(Validator.java:159)
+	at org.jboss.weld.bootstrap.Validator.validateRIBean(Validator.java:181)
+	at org.jboss.weld.bootstrap.Validator.validateBean(Validator.java:552)
+	at org.jboss.weld.bootstrap.ConcurrentValidator$1.doWork(ConcurrentValidator.java:65)
+	at org.jboss.weld.bootstrap.ConcurrentValidator$1.doWork(ConcurrentValidator.java:63)
+	at org.jboss.weld.executor.IterativeWorkerTaskFactory$1.call(IterativeWorkerTaskFactory.java:62)
+	at org.jboss.weld.executor.IterativeWorkerTaskFactory$1.call(IterativeWorkerTaskFactory.java:55)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+
+Exception while loading the app
+Undeployment failed for context /broken
+close(), this:
+org.glassfish.web.loader.WebappClassLoader@5234b61a[name=broken], urls=[
+file:/tmp/gfembed9273086340820896658/applications/broken/WEB-INF/classes/
+file:/tmp/gfembed9273086340820896658/generated/ejb/broken/
+][delegate=true, context=broken, status=RUNNING, antiJARLocking=false, repositories=RepositoryManager[WEB-INF/classes/], notFound.size=25, pathTimestamps.size=4, resourceEntryCache.size=4]
+Disabling Weld for ApplicationInfo[name=broken]
+Exception while loading the app : CDI deployment failure: WELD-001409: Ambiguous dependencies for type Svc with qualifiers @Default
+  at injection point [BackedAnnotatedField] @Inject broken.Client.svc
+  at broken.Client.svc(Client.java:0)
+  Possible dependencies: 
+  - Managed Bean [class broken.A] with qualifiers [@Any @Default],
+  - Managed Bean [class broken.B] with qualifiers [@Any @Default]
+
+org.jboss.weld.exceptions.DeploymentException: WELD-001409: Ambiguous dependencies for type Svc with qualifiers @Default
+  at injection point [BackedAnnotatedField] @Inject broken.Client.svc
+  at broken.Client.svc(Client.java:0)
+  Possible dependencies: 
+  - Managed Bean [class broken.A] with qualifiers [@Any @Default],
+  - Managed Bean [class broken.B] with qualifiers [@Any @Default]
+
+	at org.jboss.weld.bootstrap.Validator.validateInjectionPointForDeploymentProblems(Validator.java:405)
+	at org.jboss.weld.bootstrap.Validator.validateInjectionPoint(Validator.java:312)
+	at org.jboss.weld.bootstrap.Validator.validateGeneralBean(Validator.java:159)
+	at org.jboss.weld.bootstrap.Validator.validateRIBean(Validator.java:181)
+	at org.jboss.weld.bootstrap.Validator.validateBean(Validator.java:552)
+	at org.jboss.weld.bootstrap.ConcurrentValidator$1.doWork(ConcurrentValidator.java:65)
+	at org.jboss.weld.bootstrap.ConcurrentValidator$1.doWork(ConcurrentValidator.java:63)
+	at org.jboss.weld.executor.IterativeWorkerTaskFactory$1.call(IterativeWorkerTaskFactory.java:62)
+	at org.jboss.weld.executor.IterativeWorkerTaskFactory$1.call(IterativeWorkerTaskFactory.java:55)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+
+Exit code 1, execution failed.
+org.glassfish.embeddable.GlassFishException: Command completed with FAILURE: PlainTextActionReporterFAILUREDescription: deploy AdminCommandError occurred during deployment: Exception while loading the app : CDI deployment failure: WELD-001409: Ambiguous dependencies for type Svc with qualifiers @Default
+  at injection point [BackedAnnotatedField] @Inject broken.Client.svc
+  at broken.Client.svc(Client.java:0)
+  Possible dependencies: 
+  - Managed Bean [class broken.A] with qualifiers [@Any @Default],
+  - Managed Bean [class broken.B] with qualifiers [@Any @Default]
+. Please see server.log for more details.
+    [name=broken
+. Command was: deploy --name=broken broken.war
+	at org.glassfish.runnablejar.UberMain.executeCommandFromString(UberMain.java:236)
+	at org.glassfish.runnablejar.UberMain.run(UberMain.java:136)
+	at org.glassfish.runnablejar.UberMain.main(UberMain.java:100)
+
+Exit code 1, execution failed.
