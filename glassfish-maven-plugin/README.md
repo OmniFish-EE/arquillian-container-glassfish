@@ -246,7 +246,8 @@ From there on, it's staged as an artifact the coordinates name would be.
   `<version>` or `<classifier>` in the same `<distribution>` fails the build.
 - **`http`, `https` or `file`:** a `file:` URL, such as one to a GlassFish
   you just built, is used where it is, without installing it into a Maven
-  repository. It can't point into `stageDir`, which staging empties.
+  repository. It can't point into `stageDir`, which staging empties, nor
+  to a symbolic link there.
 
 An `http` or `https` URL is downloaded into `.cache/glassfish-maven-plugin`
 in the local repository, which `mvn clean` leaves alone, and which builds
@@ -262,6 +263,9 @@ share:
 - Every module of a build gets the bytes the build got first, also while
   other builds download newer nightlies. The cache keeps the latest
   download, and every one that a running build uses; it removes the others.
+  A build holds a lock on a lease file while it runs, so this also holds for
+  builds in other containers that share the local repository. On a file
+  system without locks, the cache keeps every download.
 - A download that isn't a ZIP or a JAR, such as an error page, or that
   breaks off, fails the build, and leaves the cached copy as it was.
 - Offline (`-o`), the cached copy is used. Without one, the build fails.

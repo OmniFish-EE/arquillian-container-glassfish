@@ -48,7 +48,6 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipException;
@@ -77,10 +76,10 @@ import ee.omnifish.glassfish.maven.staging.DistributionCoord;
  * file, since the first one is pinned in the session's data. So finding the
  * install root and unpacking it read the same bytes, also while another
  * Maven downloads a newer nightly. The build leases the version it pinned,
- * with a file named after its process: its id, and when it started, as an
- * id may be used again, as in a container that runs every build as the same
- * one. The cache keeps a version for as long as a process that leased it
- * runs, however many newer ones arrive meanwhile. It removes the others.
+ * through the file system, which builds in other containers share too (see
+ * {@link DownloadLeases}). The cache keeps a version for as long as a build
+ * holds a lease on it, however many newer ones arrive meanwhile. It removes
+ * the others, and the leases of builds that ended.
  *
  * <p>A build asks the server once per URL, with a conditional GET. A
  * {@code 304}, or a {@code 200} with the same bytes, keeps the current file,
@@ -103,9 +102,6 @@ final class DistributionDownload {
     private static final String CURRENT = "download.properties";
 
     private static final String LOCK_FILE = ".lock";
-
-    /** A version's lease of a build, followed by the build's {@link #processId}. */
-    private static final String LEASE_PREFIX = ".lease-";
 
     private static final String KEY_URL = "url";
 
@@ -131,36 +127,31 @@ final class DistributionDownload {
     private final boolean offline;
     private final SessionData pins;
     private final Function<URI, HttpClient> clients;
-    private final String owner;
-    private final Predicate<String> running;
+    private final Leases leases;
     private final Log log;
 
     /**
      * Downloads into the session's local repository, through the proxy its
-     * settings give, unless it's offline, for this process's build.
+     * settings give, unless it's offline, with this JVM's leases.
      */
     DistributionDownload(RepositorySystemSession session, Log log) {
         this(session.getLocalRepository().getBasedir().toPath().resolve(CACHE), session.isOffline(), session.getData(),
-                uri -> client(proxy(session, uri, log)), processId(ProcessHandle.current()),
-                DistributionDownload::isRunning, log);
+                uri -> client(proxy(session, uri, log)), new DownloadLeases(), log);
     }
 
     /**
      * Package-private for unit tests, which download from a server of their
-     * own, and whose builds stand for processes.
+     * own, and whose builds lease as processes of their own would.
      *
      * @param clients the client for a URI, through the proxy for its host
-     * @param owner what names the build, which leases what it pins
-     * @param running whether the build {@code owner} names runs
      */
     DistributionDownload(Path cacheRoot, boolean offline, SessionData pins, Function<URI, HttpClient> clients,
-                         String owner, Predicate<String> running, Log log) {
+                         Leases leases, Log log) {
         this.cacheRoot = cacheRoot;
         this.offline = offline;
         this.pins = pins;
         this.clients = clients;
-        this.owner = owner;
-        this.running = running;
+        this.leases = leases;
         this.log = log;
     }
 
@@ -189,10 +180,7 @@ final class DistributionDownload {
             }
 
             Path file = fetch(uri, dir, distribution.fileName());
-            Path lease = file.resolveSibling(LEASE_PREFIX + owner);
-            if (!Files.exists(lease)) {
-                Files.createFile(lease);
-            }
+            leases.take(file.getParent());
             pins.set(pin, file);
             prune(dir, file);
             return file;
@@ -310,7 +298,9 @@ final class DistributionDownload {
     private static URI redirect(URI uri, URI target, String location) throws IOException {
         URI next;
         try {
-            next = target.resolve(location);
+            // A query alone keeps the path, as RFC 3986 has it; URI.resolve, after RFC 2396, drops its last segment.
+            next = location.startsWith("?") ? URI.create(target.toString().split("[?#]", 2)[0] + location)
+                    : target.resolve(location);
         } catch (IllegalArgumentException e) {
             throw new IOException("Downloading " + uri + " failed: " + target + " redirects to " + location
                     + ", which isn't a URL", e);
@@ -340,17 +330,22 @@ final class DistributionDownload {
 
     /**
      * Remove what {@code dir} holds besides {@code file}'s version, the
-     * record, the lock and the versions a running build leases: versions no
-     * build reads any more, and what a download that was cut short left. A
-     * file that can't go, as on Windows while another process reads it, goes
-     * on a later resolution.
+     * record, the lock and the versions a build holds a lease on: versions no
+     * build reads any more, and what a download that was cut short left; and
+     * from the versions that stay, the leases of builds that ended. A file
+     * that can't go, as on Windows while another process reads it, goes on a
+     * later resolution.
      */
     private void prune(Path dir, Path file) {
         try (Stream<Path> entries = Files.list(dir)) {
             for (Path entry : (Iterable<Path>) entries::iterator) {
                 String name = entry.getFileName().toString();
-                if (!entry.equals(file.getParent()) && !name.equals(CURRENT) && !name.equals(LOCK_FILE)
-                        && !isLeased(entry)) {
+                if (name.equals(CURRENT) || name.equals(LOCK_FILE)) {
+                    continue;
+                }
+
+                boolean leased = Files.isDirectory(entry) && removeEndedLeases(entry);
+                if (!leased && !entry.equals(file.getParent())) {
                     deleteTree(entry);
                 }
             }
@@ -360,47 +355,34 @@ final class DistributionDownload {
     }
 
     /**
-     * Whether {@code entry} is a version that a running build leases: one
-     * that pinned it, until its process ends. When that can't be told, it is.
+     * Remove the leases of builds that ended from {@code version}.
+     *
+     * @return whether a build still holds a lease on it, which it does when
+     *         that can't be told
      */
-    private boolean isLeased(Path entry) {
-        if (!Files.isDirectory(entry)) {
-            return false;
-        }
-
-        try (Stream<Path> files = Files.list(entry)) {
-            return files.map(file -> file.getFileName().toString())
-                    .filter(name -> name.startsWith(LEASE_PREFIX))
-                    .anyMatch(name -> running.test(name.substring(LEASE_PREFIX.length())));
+    private boolean removeEndedLeases(Path version) {
+        List<Path> files;
+        try (Stream<Path> entries = Files.list(version)) {
+            files = entries.filter(entry -> entry.getFileName().toString().startsWith(Leases.PREFIX))
+                    .collect(Collectors.toList());
         } catch (IOException e) {
-            log.debug("Could not tell whether a build uses " + entry + ", so it stays: " + e);
+            log.debug("Could not tell whether a build uses " + version + ", so it stays: " + e);
             return true;
         }
-    }
 
-    /**
-     * What names {@code process} in a lease: its id, and when it started, as
-     * far as the system tells. Package-private for unit tests.
-     */
-    static String processId(ProcessHandle process) {
-        return process.pid() + process.info().startInstant().map(start -> "-" + start.toEpochMilli()).orElse("");
-    }
-
-    /**
-     * Whether the process that {@code id} names runs: one with its id, and,
-     * when it names one, its start, so an id used again doesn't count.
-     * Package-private for unit tests.
-     */
-    static boolean isRunning(String id) {
-        String[] parts = id.split("-", 2);
-        Optional<ProcessHandle> process;
-        try {
-            process = ProcessHandle.of(Long.parseLong(parts[0])).filter(ProcessHandle::isAlive);
-        } catch (NumberFormatException e) {
-            return false;
+        boolean held = false;
+        for (Path lease : files) {
+            if (leases.isHeld(lease)) {
+                held = true;
+            } else {
+                try {
+                    Files.deleteIfExists(lease);
+                } catch (IOException e) {
+                    log.debug("Could not remove the ended lease " + lease + ": " + e);
+                }
+            }
         }
-
-        return process.isPresent() && (parts.length == 1 || processId(process.get()).equals(id));
+        return held;
     }
 
     private void deleteTree(Path root) throws IOException {
@@ -562,5 +544,21 @@ final class DistributionDownload {
     @FunctionalInterface
     private interface Section {
         Path run(Path dir) throws IOException;
+    }
+
+    /**
+     * Leases of builds on the versions of a download, as files in the
+     * versions' directories, whose names start with {@link #PREFIX}. Both
+     * methods run under the URL's lock.
+     */
+    interface Leases {
+
+        String PREFIX = ".lease-";
+
+        /** Lease {@code version} for this build, until it ends. */
+        void take(Path version) throws IOException;
+
+        /** Whether the build that took {@code lease}, a lease file, still holds it; one that ended doesn't. */
+        boolean isHeld(Path lease);
     }
 }

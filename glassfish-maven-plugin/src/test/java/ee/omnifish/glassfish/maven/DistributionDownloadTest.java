@@ -75,7 +75,7 @@ class DistributionDownloadTest {
 
     private final RecordingLog log = new RecordingLog();
 
-    /** What names the process that each build's session stands for. */
+    /** What names the build of each session, which stands for a process of its own. */
     private final Map<SessionData, String> owners = new IdentityHashMap<>();
 
     /** The builds that ended, whose leases no longer count. */
@@ -203,6 +203,22 @@ class DistributionDownloadTest {
         assertThat(Files.exists(pinned), is(false));
     }
 
+    /** The leases of builds that ended go, also from a version that stays, as an unchanged nightly does. */
+    @Test
+    void theLeasesOfBuildsThatEndedGo() throws Exception {
+        for (int build = 0; build < 5; build++) {
+            SessionData ended = new DefaultSessionData();
+            download(ended).resolve(url(NIGHTLY));
+            end(ended);
+        }
+        SessionData running = new DefaultSessionData();
+
+        Path file = download(running).resolve(url(NIGHTLY));
+
+        assertThat(entries(file.getParent()), containsInAnyOrder(file.getFileName().toString(),
+                DistributionDownload.Leases.PREFIX + owner(running)));
+    }
+
     /** A server whose validators change while its bytes don't, or that sends none, doesn't re-stage. */
     @Test
     void theSameBytesUnderANewETagKeepTheFile() throws Exception {
@@ -216,18 +232,6 @@ class DistributionDownloadTest {
         assertThat(second, equalTo(first));
         assertThat(Files.getLastModifiedTime(second), equalTo(modified));
         assertThat(server.requests, contains(NIGHTLY, NIGHTLY + " if \"a\"", NIGHTLY + " if \"a2\""));
-    }
-
-    /** A lease names its process by its id and its start, so a process with the id used again doesn't count. */
-    @Test
-    void aLeaseCountsForTheProcessThatTookIt() {
-        ProcessHandle self = ProcessHandle.current();
-        String id = DistributionDownload.processId(self);
-
-        assertThat(DistributionDownload.isRunning(id), is(true));
-        assertThat(DistributionDownload.isRunning(String.valueOf(self.pid())), is(true));
-        assertThat(DistributionDownload.isRunning(self.pid() + "-1"), is(false));
-        assertThat(DistributionDownload.isRunning("not-a-pid"), is(false));
     }
 
     @Test
@@ -276,7 +280,7 @@ class DistributionDownloadTest {
         DistributionDownload download = new DistributionDownload(cache(), false, new DefaultSessionData(), uri -> {
             asked.add(uri);
             return DistributionDownload.client(null);
-        }, "build", owner -> true, log);
+        }, leases(new DefaultSessionData()), log);
 
         download.resolve(url(MOVED));
 
@@ -302,6 +306,19 @@ class DistributionDownloadTest {
 
         assertThat(e.getMessage(), equalTo("Downloading " + server.uri(LATEST) + " failed: " + server.uri(LATEST)
                 + " redirects to ftp://example.org/glassfish.zip, which isn't http or https"));
+    }
+
+    /** A redirect to a query alone keeps the path, as RFC 3986 has it, and java.net.URI's resolve doesn't. */
+    @Test
+    void aRedirectToAQueryKeepsThePath() throws Exception {
+        byte[] mirrored = zip("glassfish8", "nightly M");
+        server.redirect("/files/download", "?mirror=1");
+        server.serve("/files/download?mirror=1", mirrored, "\"m\"");
+
+        Path file = download(new DefaultSessionData()).resolve(url("/files/download"));
+
+        assertThat(Files.readAllBytes(file), equalTo(mirrored));
+        assertThat(server.requests, contains("/files/download", "/files/download?mirror=1"));
     }
 
     @Test
@@ -397,13 +414,37 @@ class DistributionDownloadTest {
     /** A download for the build of {@code session}, which stands for a process of its own. */
     private DistributionDownload download(SessionData session) {
         return new DistributionDownload(cache(), false, session, uri -> DistributionDownload.client(null),
-                owner(session), owner -> !ended.contains(owner), log);
+                leases(session), log);
     }
 
     private DistributionDownload offline(SessionData session) {
         return new DistributionDownload(cache(), true, session, uri -> {
             throw new AssertionError("asked " + uri + " offline");
-        }, owner(session), owner -> !ended.contains(owner), log);
+        }, leases(session), log);
+    }
+
+    /**
+     * The leases of the build of {@code session}: files named after it, held
+     * until it ends, as a process's locks are. {@link DownloadLeasesTest}
+     * tests the locks themselves, which processes of their own need.
+     */
+    private DistributionDownload.Leases leases(SessionData session) {
+        String build = owner(session);
+        return new DistributionDownload.Leases() {
+
+            @Override
+            public void take(Path version) throws IOException {
+                Path lease = version.resolve(PREFIX + build);
+                if (!Files.exists(lease)) {
+                    Files.createFile(lease);
+                }
+            }
+
+            @Override
+            public boolean isHeld(Path lease) {
+                return !ended.contains(lease.getFileName().toString().substring(PREFIX.length()));
+            }
+        };
     }
 
     private String owner(SessionData session) {
@@ -496,7 +537,9 @@ class DistributionDownloadTest {
         }
 
         private void handle(HttpExchange exchange) throws IOException {
-            String path = exchange.getRequestURI().getPath();
+            URI requested = exchange.getRequestURI();
+            String query = requested.getRawQuery();
+            String path = requested.getPath() + ((query == null) ? "" : "?" + query);
             String ifNoneMatch = exchange.getRequestHeaders().getFirst("If-None-Match");
             requests.add(path + ((ifNoneMatch == null) ? "" : " if " + ifNoneMatch));
             Resource other = others.get(path);

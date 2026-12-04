@@ -238,11 +238,25 @@ public final class GlassFishStaging {
 
     /**
      * Fail when {@code source}, the distribution's file, lies in
-     * {@code stageDir}, which staging is about to empty: as a {@code file:}
-     * URL to a JAR staged there before can give it.
+     * {@code stageDir}, which staging is about to empty, before it touches
+     * anything: as a {@code file:} URL to a JAR staged there before can give
+     * it. Also when it's a symbolic link there, or reached through one, which
+     * would go with the rest, whatever it points to; and when it's a link
+     * elsewhere to a file there.
      */
     private static void requireOutside(Path source, Path stageDir, String gav) throws IOException {
-        if (Files.isDirectory(stageDir) && source.toRealPath().startsWith(stageDir.toRealPath())) {
+        if (!Files.isDirectory(stageDir)) {
+            return;
+        }
+
+        Path given = source.toAbsolutePath().normalize();
+        List<Path> sources = new ArrayList<>(List.of(given, source.toRealPath()));
+        if (given.getParent() != null) {
+            // The link itself, where its directory really is.
+            sources.add(given.getParent().toRealPath().resolve(given.getFileName()));
+        }
+        List<Path> stages = List.of(stageDir.toAbsolutePath().normalize(), stageDir.toRealPath());
+        if (sources.stream().anyMatch(path -> stages.stream().anyMatch(path::startsWith))) {
             throw new IOException(gav + " is in " + stageDir + ", which staging empties to stage it afresh. Move it "
                     + "elsewhere, or point the stage directory elsewhere.");
         }

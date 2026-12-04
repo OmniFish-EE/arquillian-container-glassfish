@@ -124,6 +124,15 @@ try {
     // Each build asked once per URL: the first in full, the others whether it changed.
     assert requests == [zipPath, "${zipPath} if current", jarPath, "${zipPath} if current", "${jarPath} if current"]
             .collect { it.toString() }
+
+    // Each build leased the version it used, and removed the leases of the builds that ended, whose locks it could
+    // take: only the last build's is left.
+    [zipUrl, jarUrl].each { url ->
+        def dir = cacheOf(url)
+        def version = new File(dir, properties(new File(dir, 'download.properties')).getProperty('sha256'))
+        def leases = version.listFiles().findAll { it.name.startsWith('.lease-') }
+        assert leases.size() == 1 : "${url}: ${leases}"
+    }
 } finally {
     server.stop(0)
     // The port, and so the URLs, differ on every run.

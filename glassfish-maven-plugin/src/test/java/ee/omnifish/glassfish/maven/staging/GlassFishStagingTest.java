@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -546,6 +547,37 @@ class GlassFishStagingTest {
         assertThat(e.getMessage(), equalTo(staged.toUri() + " is in " + stage + ", which staging empties to stage it "
                 + "afresh. Move it elsewhere, or point the stage directory elsewhere."));
         assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
+    }
+
+    /**
+     * A symbolic link in the stage directory goes with the rest, whatever it
+     * points to, so it fails as well, before the staged install goes.
+     */
+    @Test
+    void aSourceLinkedFromTheStageDirectoryFailsAndTheStagedInstallStays(@TempDir Path tmp) throws IOException {
+        Path jar = zip(tmp, "org/glassfish/runnablejar/UberMain.class");
+        Path stage = tmp.resolve("stage");
+        GlassFishStaging.stage(embeddedSpec(stage, CertImport.NONE), coord -> jar);
+        Path staged = stage.resolve("glassfish-embedded-all-9.0.0.jar");
+        Path marker = stage.resolve(".staging-glassfish.properties");
+        String stagedMarker = Files.readString(marker);
+        Path nightly = zip(tmp.resolve("elsewhere"), "org/glassfish/runnablejar/UberMain.class", "nightly");
+        Path link = stage.resolve("nightly.jar");
+        try {
+            Files.createSymbolicLink(link, nightly);
+        } catch (UnsupportedOperationException | IOException e) {
+            assumeTrue(false, "No symbolic links here: " + e);
+        }
+        DistributionCoord fromLink = new DistributionCoord();
+        fromLink.setUrl(link.toUri().toString());
+
+        IOException e = assertThrows(IOException.class, () -> GlassFishStaging.stage(
+                new StageSpec(stage, fromLink, false, null, null, List.of(), false), coord -> link));
+
+        assertThat(e.getMessage(), containsString(" is in " + stage + ", which staging empties"));
+        assertThat(Files.readAllBytes(staged), equalTo(Files.readAllBytes(jar)));
+        assertThat(Files.readString(marker), equalTo(stagedMarker));
+        assertThat(Files.exists(nightly), is(true));
     }
 
     @Test
