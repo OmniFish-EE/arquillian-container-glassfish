@@ -115,8 +115,10 @@
                         pool.it.sysprop=present
                     </systemProperties>
                     <maxHeapSize>1g</maxHeapSize>
+                    <!-- create-file-user needs the file realm's keyfile, which Embedded's domain lacks of its own. -->
                     <postBootCommands>
                         create-system-properties pool.it.postboot=applied
+                        create-file-user --groups g1 alice --passwordfile ${project.basedir}/password.txt
                     </postBootCommands>
                     <postStartCommands>
                         create-system-properties "pool.it.poststart=applied after start"

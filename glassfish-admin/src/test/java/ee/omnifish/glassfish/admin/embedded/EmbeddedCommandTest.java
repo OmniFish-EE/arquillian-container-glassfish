@@ -53,8 +53,9 @@ class EmbeddedCommandTest {
 
         assertThat(line.get(0), endsWith(File.separator + "bin" + File.separator
                 + (File.separatorChar == '\\' ? "java.exe" : "java")));
-        assertThat(line.subList(1, line.size()), contains("-jar", jar.toAbsolutePath().toString(), "--httpPort=8080",
-                "--noInfo=true", "deploy shop.war", EmbeddedCommand.CONTEXT_ROOT_QUERY));
+        assertThat(line.subList(1, line.size()), contains("-jar", jar.toAbsolutePath().toString(),
+                "--domainDir=domain", "--httpPort=8080", "--noInfo=true", "deploy shop.war",
+                EmbeddedCommand.CONTEXT_ROOT_QUERY));
     }
 
     /**

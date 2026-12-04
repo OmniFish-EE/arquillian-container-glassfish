@@ -10,6 +10,7 @@
  */
 package ee.omnifish.glassfish.maven;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -26,6 +27,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.apache.maven.plugin.MojoExecutionException;
 import org.junit.jupiter.api.Test;
@@ -174,7 +177,21 @@ class EmbeddedRunTest {
     private EmbeddedWorkDir workDir(String parent) throws IOException {
         Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
         return EmbeddedWorkDir.create(tmp.resolve(parent), archive,
-                EmbeddedGlassFish.jar(tmp, tmp.resolve("embedded.jar"), null, null));
+                EmbeddedGlassFish.jar(tmp, embeddedJar(), null, null));
+    }
+
+    /** A JAR with Embedded's domain.xml, which the working directory's domain directory starts from. */
+    private Path embeddedJar() throws IOException {
+        Path jar = tmp.resolve("embedded.jar");
+        if (!Files.exists(jar)) {
+            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(jar))) {
+                out.putNextEntry(new ZipEntry("org/glassfish/embed/domain.xml"));
+                out.write("<domain embedded=\"true\"/>".getBytes(UTF_8));
+                out.closeEntry();
+            }
+        }
+
+        return jar;
     }
 
     /**

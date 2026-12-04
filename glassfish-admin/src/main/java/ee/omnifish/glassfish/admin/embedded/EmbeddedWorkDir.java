@@ -46,9 +46,14 @@ import static java.lang.System.Logger.Level.DEBUG;
  * password: GlassFish opens its truststore with that, whatever
  * {@code javax.net.ssl.trustStorePassword} says.
  *
- * <p>When its {@link EmbeddedPorts} move the IIOP and JMS ports, the domain
- * directory's {@code domain.xml} has them, and the self-contained JAR gets a
- * domain directory too, from its own {@code domain.xml}.
+ * <p>The self-contained JAR gets a domain directory too, from its own
+ * {@code domain.xml}. When its {@link EmbeddedPorts} move the IIOP and JMS
+ * ports, the domain directory's {@code domain.xml} has them.
+ *
+ * <p>Every domain directory has a {@code keyfile}, empty unless an instance
+ * root brings one, as a full domain's has: Embedded's {@code domain.xml}
+ * points the {@code file} realm at it, and without it,
+ * {@code create-file-user} fails.
  *
  * <p>A JVM that hosts GlassFish itself gets one too ({@link #forHost}), named
  * after itself and its how-manieth GlassFish it is, {@code run-<pid>-<n>},
@@ -101,12 +106,13 @@ public final class EmbeddedWorkDir implements AutoCloseable {
 
     /**
      * {@code run-<pid>} under {@code parent}, emptied, with a copy of
-     * {@code archive}, and for the JAR, of its truststore, if it has one, as
-     * {@link #TRUST_STORE}. For an install, it has its domain directory:
-     * Embedded's own {@code domain.xml}, {@code domain1}'s
-     * {@code keystore.p12}, which holds the HTTPS listener's key, a copy of
-     * the install's truststore as {@code cacerts.p12}, and an empty
-     * {@code docroot}. Package-private for unit tests.
+     * {@code archive}, a domain directory, and for the JAR, a copy of its
+     * truststore, if it has one, as {@link #TRUST_STORE}. The domain
+     * directory has Embedded's own {@code domain.xml}, an empty
+     * {@code keyfile} and an empty {@code docroot}, and for an install,
+     * {@code domain1}'s {@code keystore.p12}, which holds the HTTPS
+     * listener's key, and a copy of the install's truststore as
+     * {@code cacerts.p12}. Package-private for unit tests.
      */
     static EmbeddedWorkDir create(Path parent, long pid, Path archive, EmbeddedGlassFish glassfish,
             EmbeddedPorts ports) throws IOException {
@@ -122,16 +128,10 @@ public final class EmbeddedWorkDir implements AutoCloseable {
         delete(dir);
         Files.createDirectories(dir);
         Files.copy(archive, dir.resolve(archiveName));
-        if (!glassfish.isJar()) {
-            addDomain(dir.resolve(DOMAIN_DIR), glassfish, ports, null, null);
-        } else {
-            if (glassfish.trustStore() != null) {
-                copyTrustStore(glassfish, dir.resolve(TRUST_STORE));
-            }
-            if (ports.movesOthers()) {
-                addDomain(dir.resolve(DOMAIN_DIR), glassfish, ports, null, null);
-            }
+        if (glassfish.isJar() && glassfish.trustStore() != null) {
+            copyTrustStore(glassfish, dir.resolve(TRUST_STORE));
         }
+        addDomain(dir.resolve(DOMAIN_DIR), glassfish, ports, null, null);
 
         return new EmbeddedWorkDir(dir, archiveName, glassfish.stageDir());
     }
@@ -182,8 +182,9 @@ public final class EmbeddedWorkDir implements AutoCloseable {
     /**
      * A domain directory: Embedded's own {@code domain.xml}, or that of an
      * instance root or a {@code domain.xml} of the user's own, with the IIOP
-     * and JMS ports of {@code ports} when it moves them, and a
-     * {@code docroot}. An install's also has {@code domain1}'s keystore,
+     * and JMS ports of {@code ports} when it moves them, a {@code keyfile},
+     * empty unless the instance root brings one, and a {@code docroot}. An
+     * install's also has {@code domain1}'s keystore,
      * unless the instance root brings one, and a copy of the truststore; the
      * JAR keeps selecting its truststore with {@code javax.net.ssl.trustStore}.
      *
@@ -202,6 +203,10 @@ public final class EmbeddedWorkDir implements AutoCloseable {
             Files.copy(userDomainXml, domainXml, StandardCopyOption.REPLACE_EXISTING);
         } else if (!Files.exists(domainXml)) {
             copyEmbeddedDomainXml(glassfish, domainXml);
+        }
+        Path keyFile = config.resolve("keyfile");
+        if (!Files.exists(keyFile)) {
+            Files.createFile(keyFile);
         }
         if (ports.movesOthers()) {
             DomainXmlEditor.setIiopAndJmsPorts(domainXml, ports.iiop(), ports.iiopSsl(), ports.iiopMutualAuth(),

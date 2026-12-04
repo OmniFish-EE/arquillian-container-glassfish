@@ -176,10 +176,8 @@ public final class EmbeddedCommand {
             }
             line.add("-jar");
             line.add(glassfish.jar().toAbsolutePath().toString());
-            if (ports.movesOthers()) {
-                // Its own domain.xml, with the IIOP and JMS ports of the child's.
-                line.add("--domainDir=" + EmbeddedWorkDir.DOMAIN_DIR);
-            }
+            // Its own domain.xml, with the IIOP and JMS ports of the child's, and a keyfile.
+            line.add("--domainDir=" + EmbeddedWorkDir.DOMAIN_DIR);
             line.add("--httpPort=" + ports.http());
         } else {
             Path home = glassfish.home().toAbsolutePath();
