@@ -265,7 +265,7 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     /**
      * Whether the test JVMs host the pool's GlassFish Embedded: the plugin's
      * configuration, or else the properties, give an Embedded
-     * {@code <edition>}, or without one, a JAR {@code <distribution>}, and
+     * {@code <edition>}, or a JAR {@code <distribution>}, and
      * {@code <embeddedMode>in-process</embeddedMode>}. Package-private for
      * unit tests.
      */

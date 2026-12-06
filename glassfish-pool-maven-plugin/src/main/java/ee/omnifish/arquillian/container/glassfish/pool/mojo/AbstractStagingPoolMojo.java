@@ -69,8 +69,9 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
      * deployment starts GlassFish Embedded, in a JVM of its own, with the
      * archive: from its self-contained JAR, or, when a module is overlaid,
      * from the static shell of the Full or Web ZIP. Defaults to
-     * {@code embedded} for a JAR {@code <distribution>}, and else to
-     * {@code full}.
+     * {@code full}. A JAR {@code <distribution>}, which only GlassFish
+     * Embedded runs, runs {@code full} on {@code embedded}, and {@code web}
+     * on {@code embedded-web}.
      */
     @Parameter(property = "gf.pool.edition")
     protected String edition;
@@ -225,6 +226,7 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
             throw new MojoExecutionException(e.getMessage(), e);
         }
         Stager.checkEdition(edition, dist, poolSource, unpackSkip, overlaid, POOL_SOURCE);
+        Stager.logEdition(this.edition, edition, dist, getLog());
         StagingCommands sourceCommands = new StagingCommands(sourcePostBootCommands, failOnCommandError);
         if (edition.isEmbedded() && sourceCommands.hasWork()) {
             throw new MojoExecutionException("<sourcePostBootCommands> run on a brief start of domain1, which "
@@ -267,7 +269,7 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
         return poolConfig(edition().isEmbedded());
     }
 
-    /** The {@code <edition>}, or without one, {@code embedded} for a JAR {@code <distribution>}, else {@code full}. */
+    /** The {@code <edition>}, {@code full} without one, on GlassFish Embedded for a JAR {@code <distribution>}. */
     protected Edition edition() throws MojoExecutionException {
         try {
             return Edition.of(edition, distribution);

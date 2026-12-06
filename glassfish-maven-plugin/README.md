@@ -107,7 +107,7 @@ note applies:
 
 | Parameter          | Property                     | Default                           | Notes |
 | ------------------ | ---------------------------- | --------------------------------- | ----- |
-| `edition`          | `glassfish.edition`          | `full`, or `embedded` for a JAR   | `full`, `web`, `embedded` or `embedded-web`. Without one, a JAR `distribution` runs on `embedded`, and anything else on `full`. See *Choosing GlassFish*. |
+| `edition`          | `glassfish.edition`          | `full`, or `embedded` for a JAR   | `full`, `web`, `embedded` or `embedded-web`. A JAR `distribution` runs on GlassFish Embedded: on `embedded`, or with `web`, on `embedded-web`. See *Choosing GlassFish*. |
 | `version`          | `glassfish.version`          | (none)                            | The GlassFish version of the `edition`'s artifact. A pom's `glassfish.version` property sets it too. Doesn't apply with `home`. |
 | `distribution`     | `glassfish.distribution`     | (none)                            | GAV of the distribution to resolve and unpack, overriding `version`. Only `<version>` is required. Or a `<url>` to download it from; see *GlassFish from a URL*. Also takes text: a version, `groupId:artifactId:version[:type[:classifier]]`, or a URL. |
 | `stageDir`         | `glassfish.stageDir`         | `${project.build.directory}/dist` | Where the zip is unpacked. |
@@ -196,10 +196,12 @@ consequences:
 - **The Embedded editions** provision a JAR, or with an overlay, a ZIP; see
   *Running on GlassFish Embedded*. They don't take `<home>` or `<unpackSkip>`,
   and `start` and `stop` don't run them.
-- **Without an `<edition>`,** a JAR `<distribution>`, from a URL or
-  coordinates, runs on `embedded`, since only GlassFish Embedded runs a JAR.
-  Anything else runs on `full`. A JAR with `<edition>full</edition>` or
-  `web` fails.
+- **A JAR `<distribution>`,** from a URL or coordinates, runs on GlassFish
+  Embedded, since only it runs a JAR: on `embedded`, or with
+  `<edition>web</edition>` or `embedded-web`, on `embedded-web`. So a
+  profile that sets the edition, as a TCK runner's web profile does, still
+  runs a JAR URL given with `-D`. Without a JAR or an `<edition>`, it's
+  `full`.
 
 ### GlassFish from a URL
 
@@ -224,8 +226,8 @@ From there on, it's staged as an artifact the coordinates name would be.
 - **A ZIP or a JAR:** a URL whose file name ends in `.jar` gives GlassFish
   Embedded's JAR, such as
   `https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar`,
-  which runs on `embedded` without an `<edition>`, or on
-  `<edition>embedded-web</edition>`, and fails with `full` or `web`. Any other URL
+  which runs on GlassFish Embedded: on `embedded`, or with `web` or
+  `embedded-web`, on `embedded-web`. Any other URL
   gives a ZIP, which every edition takes, as with coordinates. `<type>`
   overrides this, for a URL whose file name doesn't tell.
 - **A blank `<url>` is left out.** Once the pom configures `<distribution>`,

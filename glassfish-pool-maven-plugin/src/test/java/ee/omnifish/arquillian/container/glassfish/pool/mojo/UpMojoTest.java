@@ -36,6 +36,7 @@ import ee.omnifish.arquillian.container.glassfish.pool.PoolConfig;
 import ee.omnifish.arquillian.container.glassfish.pool.SlotSetup;
 import ee.omnifish.glassfish.admin.embedded.EmbeddedGlassFish;
 import ee.omnifish.glassfish.maven.staging.DistributionCoord;
+import ee.omnifish.glassfish.maven.staging.Edition;
 import ee.omnifish.glassfish.maven.staging.StagingCommands;
 
 class UpMojoTest {
@@ -306,7 +307,7 @@ class UpMojoTest {
         assertTrue(e.getMessage().contains("<distribution> takes a <url> or coordinates"), e.getMessage());
     }
 
-    /** A JAR runs only on GlassFish Embedded: without an edition, it implies one; with another, it fails. */
+    /** A JAR runs only on GlassFish Embedded: without an edition, on embedded; with full or web, on theirs. */
     @Test
     void aJarDistributionImpliesAnEmbeddedEdition() throws Exception {
         UpMojo up = upInModule(true);
@@ -314,12 +315,11 @@ class UpMojoTest {
         up.distribution.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/"
                 + "9.0.0-M4/glassfish-embedded-all-9.0.0-M4.jar");
 
-        assertTrue(up.edition().isEmbedded());
-
+        assertEquals(Edition.EMBEDDED, up.edition());
         up.edition = "full";
-        MojoExecutionException e = assertThrows(MojoExecutionException.class, up::buildPreStage);
-
-        assertTrue(e.getMessage().contains("<edition>full</edition> unpacks a ZIP"), e.getMessage());
+        assertEquals(Edition.EMBEDDED, up.edition());
+        up.edition = "web";
+        assertEquals(Edition.EMBEDDED_WEB, up.edition());
     }
 
     /** {@code up} running in a module of a build whose top-level project is the module's parent. */

@@ -110,16 +110,13 @@ class ProvisionMojoTest {
     }
 
     @Test
-    void anEmbeddedJarCantBeOverlaidNorStartDomain1() {
+    void anEmbeddedJarCantBeOverlaid() {
         DistributionCoord jar = new DistributionCoord();
         jar.set("org.glassfish.main.extras:glassfish-embedded-all:8.0.5:jar");
 
         MojoExecutionException overlaid = assertThrows(MojoExecutionException.class,
                 () -> Stager.checkEdition(Edition.EMBEDDED, jar, null, false, true, "<home>"));
-        MojoExecutionException full = assertThrows(MojoExecutionException.class,
-                () -> Stager.checkEdition(Edition.FULL, jar, null, false, false, "<home>"));
 
         assertThat(overlaid.getMessage(), containsString("Overlays need the modules of a ZIP"));
-        assertThat(full.getMessage(), containsString("for GlassFish Embedded, set <edition>embedded</edition>"));
     }
 }

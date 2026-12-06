@@ -239,9 +239,12 @@ class PoolLifecycleParticipantTest {
         assertFalse(PoolLifecycleParticipant.isInProcess(configured("embeddedMode", "command-line"), properties));
     }
 
-    /** Without an edition, a JAR distribution, as a URL, as text or as its property, implies an Embedded one. */
+    /**
+     * A JAR distribution, as a URL, as text or as its property, implies an
+     * Embedded edition, also over full or web.
+     */
     @Test
-    void aJarDistributionWithoutAnEditionIsHostedInProcess() {
+    void aJarDistributionIsHostedInProcess() {
         String jar = "https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
                 + "glassfish-embedded-all-9.0.0-M4.jar";
         Plugin url = configured("embeddedMode", "in-process");
@@ -260,10 +263,13 @@ class PoolLifecycleParticipantTest {
         properties.setProperty("gf.pool.embeddedMode", "in-process");
         assertTrue(PoolLifecycleParticipant.isInProcess(new Plugin(), properties));
 
+        assertTrue(PoolLifecycleParticipant.isInProcess(configured("edition", "web", "distribution", jar,
+                "embeddedMode", "in-process"), none));
+
         assertFalse(PoolLifecycleParticipant.isInProcess(configured("distribution", "https://example.org/gf.zip",
                 "embeddedMode", "in-process"), none));
-        assertFalse(PoolLifecycleParticipant.isInProcess(configured("edition", "full", "distribution", jar,
-                "embeddedMode", "in-process"), none));
+        assertFalse(PoolLifecycleParticipant.isInProcess(configured("edition", "web", "distribution",
+                "https://example.org/gf.zip", "embeddedMode", "in-process"), none));
     }
 
     /**

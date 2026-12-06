@@ -20,7 +20,8 @@ import static ee.omnifish.glassfish.maven.staging.DistributionCoord.DEFAULT_TYPE
  * and {@code web} unpack their ZIP and start {@code domain1}, while
  * {@code embedded} and {@code embedded-web} run GlassFish Embedded with the
  * application, from its self-contained JAR, or, when a module is overlaid,
- * from the static shell of the matching ZIP.
+ * from the static shell of the matching ZIP. A JAR {@code <distribution>}
+ * runs on the Embedded edition of the same profile.
  */
 public enum Edition {
 
@@ -54,24 +55,21 @@ public enum Edition {
     }
 
     /**
-     * The edition {@code value} names, or, when it's blank, the one
-     * {@code distribution} implies: {@code embedded} for a JAR, from a URL
-     * whose file name ends in {@code .jar} or from coordinates, which only
-     * GlassFish Embedded runs, and {@code full} otherwise. A JAR with an
-     * explicit {@code full} or {@code web} still fails, in
-     * {@code Stager.checkEdition}.
+     * The edition {@code value} names, {@code full} when it's blank, on
+     * GlassFish Embedded when {@code distribution} is a JAR, from a URL whose
+     * file name ends in {@code .jar} or from coordinates, which only GlassFish
+     * Embedded runs: {@code full} then runs on {@code embedded}, and
+     * {@code web} on {@code embedded-web}.
      *
      * @param distribution {@code <distribution>}, or {@code null}
      */
     public static Edition of(String value, DistributionCoord distribution) {
-        if (!isBlank(value)) {
-            return of(value);
-        }
+        Edition edition = isBlank(value) ? FULL : of(value);
         if (distribution != null && (distribution.hasUrl() || distribution.hasCoordinates()) && isJar(distribution)) {
-            return EMBEDDED;
+            return edition.embedded();
         }
 
-        return FULL;
+        return edition;
     }
 
     /** Whether this edition runs GlassFish Embedded. */
@@ -79,10 +77,19 @@ public enum Edition {
         return jar != null;
     }
 
+    /** This edition on GlassFish Embedded: {@code embedded} for {@code full}, {@code embedded-web} for {@code web}. */
+    private Edition embedded() {
+        if (isEmbedded()) {
+            return this;
+        }
+
+        return (this == WEB) ? EMBEDDED_WEB : EMBEDDED;
+    }
+
     /**
      * The artifact to stage. A {@code distribution} with a URL, or with
      * coordinates of its own, is used as it is, also when it's a JAR, which
-     * {@code Stager.checkEdition} then checks against this edition. Otherwise,
+     * {@link #of(String, DistributionCoord)} gives an Embedded edition. Otherwise,
      * the version, of {@code distribution} or else {@code version}, goes to
      * this edition's artifact: its ZIP, or for Embedded, its JAR, unless
      * {@code overlaid}, since overlays need the modules of a ZIP.
