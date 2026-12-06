@@ -164,11 +164,19 @@ public final class Stager {
      * Say so when the JAR {@code distribution} put the {@code <edition>}
      * {@code given}, {@code full} or {@code web}, on GlassFish Embedded, as
      * {@code edition}; see {@link Edition#of(String, DistributionCoord)}.
+     * Once per build: the data of the {@code build}'s repository session,
+     * which every module and goal of the build share, remembers it.
      */
-    public static void logEdition(String given, Edition edition, DistributionCoord distribution, Log log) {
-        if (given != null && !given.isBlank() && Edition.of(given) != edition) {
-            log.info("<edition>" + given.trim() + "</edition> with the GlassFish Embedded JAR " + distribution.toGav()
-                    + ": running on " + edition);
+    public static void logEdition(String given, Edition edition, DistributionCoord distribution,
+                                  RepositorySystemSession build, Log log) {
+        if (given == null || given.isBlank() || Edition.of(given) == edition) {
+            return;
+        }
+
+        String message = "<edition>" + given.trim() + "</edition> with the GlassFish Embedded JAR "
+                + distribution.toGav() + ": running on " + edition;
+        if (build.getData().set(Stager.class.getName() + ":" + message, null, Boolean.TRUE)) {
+            log.info(message);
         }
     }
 

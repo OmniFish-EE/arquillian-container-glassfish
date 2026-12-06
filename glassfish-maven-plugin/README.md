@@ -610,9 +610,10 @@ GlassFish stops.
 
 ## Running on GlassFish Embedded
 
-With an Embedded `<edition>`, `mvn glassfish:run` packages the project and
-runs it the way GlassFish Embedded runs an application from the command
-line: GlassFish's own main class, in a JVM of its own, with the archive.
+With an Embedded `<edition>`, or a JAR `<distribution>`, `mvn glassfish:run`
+packages the project and runs it the way GlassFish Embedded runs an
+application from the command line: GlassFish's own main class, in a JVM of
+its own, with the archive.
 
 ```
 [INFO] Deployed shop-1.0, at http://localhost:8080/shop/

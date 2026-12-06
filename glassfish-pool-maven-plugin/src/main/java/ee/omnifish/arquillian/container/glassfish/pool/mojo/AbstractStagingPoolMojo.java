@@ -226,7 +226,7 @@ abstract class AbstractStagingPoolMojo extends AbstractPoolMojo {
             throw new MojoExecutionException(e.getMessage(), e);
         }
         Stager.checkEdition(edition, dist, poolSource, unpackSkip, overlaid, POOL_SOURCE);
-        Stager.logEdition(this.edition, edition, dist, getLog());
+        Stager.logEdition(this.edition, edition, dist, repoSession, getLog());
         StagingCommands sourceCommands = new StagingCommands(sourcePostBootCommands, failOnCommandError);
         if (edition.isEmbedded() && sourceCommands.hasWork()) {
             throw new MojoExecutionException("<sourcePostBootCommands> run on a brief start of domain1, which "

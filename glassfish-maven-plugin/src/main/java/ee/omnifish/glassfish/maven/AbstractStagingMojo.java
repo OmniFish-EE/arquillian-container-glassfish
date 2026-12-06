@@ -384,7 +384,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         }
         Stager.checkEdition(edition, dist, home, unpackSkip, OverlayCoord.anyApplied(overlays, overlaySkip),
                 HOME_PARAMETER);
-        Stager.logEdition(this.edition, edition, dist, getLog());
+        Stager.logEdition(this.edition, edition, dist, repoSession, getLog());
 
         // GlassFish Embedded runs them on every start instead.
         StagingCommands commands = edition.isEmbedded() ? StagingCommands.NONE
