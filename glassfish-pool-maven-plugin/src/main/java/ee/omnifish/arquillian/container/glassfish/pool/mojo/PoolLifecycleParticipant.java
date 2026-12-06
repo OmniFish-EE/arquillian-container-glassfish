@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
@@ -36,6 +38,7 @@ import ee.omnifish.glassfish.maven.staging.Edition;
 import static ee.omnifish.glassfish.maven.LifecycleSupport.bind;
 import static ee.omnifish.glassfish.maven.LifecycleSupport.forwardProperties;
 import static ee.omnifish.glassfish.maven.LifecycleSupport.forwardServerLogColor;
+import static java.util.regex.Matcher.quoteReplacement;
 
 /**
  * Binds {@code up} for every project that declares this plugin with
@@ -93,6 +96,9 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
 
     private static final Logger LOG = LoggerFactory.getLogger(PoolLifecycleParticipant.class);
 
+    /** A {@code ${name}} in a setting, as Maven resolves when a goal runs. */
+    private static final Pattern REFERENCE = Pattern.compile("\\$\\{([^}]+)\\}");
+
     /**
      * The pools {@code up} started with {@code multiModule} in this JVM, by
      * directory. All modules share one pool, so in practice it holds one.
@@ -116,9 +122,10 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
         for (MavenProject project : session.getProjects()) {
             Plugin plugin = project.getPlugin(GROUP_ID + ":" + ARTIFACT_ID);
             if (plugin != null) {
+                // First, so that a URL under it counts for in-process, as it does for up.
+                publishRootDirectory(project, session);
                 Properties properties = properties(project, session);
                 boolean inProcess = isInProcess(plugin, properties);
-                publishRootDirectory(project, session);
                 if (!inProcess) {
                     debugRun(project, session.getGoals());
                 }
@@ -265,9 +272,10 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     /**
      * Whether the test JVMs host the pool's GlassFish Embedded: the plugin's
      * configuration, or else the properties, give an Embedded
-     * {@code <edition>}, or without one, a JAR {@code <distribution>}, and
-     * {@code <embeddedMode>in-process</embeddedMode>}. Package-private for
-     * unit tests.
+     * {@code <edition>}, or a JAR {@code <distribution>}, and
+     * {@code <embeddedMode>in-process</embeddedMode>}. A reference to
+     * {@value PoolRoot#PROPERTY} in them counts, as it does for {@code up}.
+     * Package-private for unit tests.
      */
     static boolean isInProcess(Plugin plugin, Properties properties) {
         String mode = setting(plugin, "embeddedMode", properties, EMBEDDED_MODE_PROPERTY);
@@ -294,11 +302,11 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
         Xpp3Dom element = (configuration == null) ? null : configuration.getChild("distribution");
         DistributionCoord distribution = new DistributionCoord();
         if (element != null && element.getChildCount() > 0) {
-            distribution.setUrl(child(element, "url"));
-            distribution.setGroupId(child(element, "groupId"));
-            distribution.setArtifactId(child(element, "artifactId"));
-            distribution.setType(child(element, "type"));
-            distribution.setClassifier(child(element, "classifier"));
+            distribution.setUrl(child(element, "url", properties));
+            distribution.setGroupId(child(element, "groupId", properties));
+            distribution.setArtifactId(child(element, "artifactId", properties));
+            distribution.setType(child(element, "type", properties));
+            distribution.setClassifier(child(element, "classifier", properties));
             return distribution;
         }
         String text = setting(plugin, "distribution", properties, DISTRIBUTION_PROPERTY);
@@ -311,18 +319,42 @@ public class PoolLifecycleParticipant extends AbstractMavenLifecycleParticipant 
     }
 
     /** The text of {@code element}'s child {@code name}, or {@code null}, as {@link #setting} treats it. */
-    private static String child(Xpp3Dom element, String name) {
+    private static String child(Xpp3Dom element, String name, Properties properties) {
         Xpp3Dom child = element.getChild(name);
-        String value = (child == null) ? null : child.getValue();
-        return (value == null || value.isBlank() || value.contains("${")) ? null : value;
+        return resolved((child == null) ? null : child.getValue(), properties);
     }
 
     /** A setting of the plugin-level configuration, or else its property; {@code null} when neither has one. */
     private static String setting(Plugin plugin, String name, Properties properties, String property) {
         Xpp3Dom configuration = (Xpp3Dom) plugin.getConfiguration();
         Xpp3Dom child = (configuration == null) ? null : configuration.getChild(name);
-        String value = (child != null) ? child.getValue() : properties.getProperty(property);
-        return (value == null || value.isBlank() || value.contains("${")) ? null : value;
+        return resolved((child != null) ? child.getValue() : properties.getProperty(property), properties);
+    }
+
+    /**
+     * {@code value} with each {@code ${name}} that {@code properties} define
+     * replaced, as Maven does when a goal runs; {@code null} when it's blank,
+     * or refers to a property they don't define. Maven interpolated the model
+     * before this, so a reference that's left is to a property published
+     * since, as {@value PoolRoot#PROPERTY}, or to one that isn't defined.
+     */
+    private static String resolved(String value, Properties properties) {
+        if (value == null) {
+            return null;
+        }
+
+        Matcher reference = REFERENCE.matcher(value);
+        StringBuilder resolved = new StringBuilder();
+        while (reference.find()) {
+            String replacement = properties.getProperty(reference.group(1));
+            if (replacement == null) {
+                return null;
+            }
+            reference.appendReplacement(resolved, quoteReplacement(replacement));
+        }
+        reference.appendTail(resolved);
+
+        return resolved.toString().isBlank() ? null : resolved.toString();
     }
 
     /**

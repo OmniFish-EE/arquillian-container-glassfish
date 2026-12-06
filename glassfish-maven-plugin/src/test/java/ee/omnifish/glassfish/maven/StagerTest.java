@@ -19,6 +19,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import org.apache.maven.plugin.MojoExecutionException;
+import org.eclipse.aether.DefaultRepositorySystemSession;
+import org.eclipse.aether.RepositorySystemSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -225,7 +227,7 @@ class StagerTest {
         assertEquals(stageDir.toPath().resolve("glassfish8"), spec.home());
     }
 
-    /** A GlassFish Embedded JAR from a URL is staged under the URL's file name, and needs an Embedded edition. */
+    /** A GlassFish Embedded JAR from a URL is staged under the URL's file name. */
     @Test
     void anEmbeddedJarFromAUrlIsStagedUnderItsFileName() throws Exception {
         DistributionCoord jar = Edition.EMBEDDED.distribution(null, url("https://repo1.maven.org/maven2/org/"
@@ -235,13 +237,51 @@ class StagerTest {
             throw new AssertionError("resolved " + coord.toGav());
         }, log).spec(jar, tmp.toFile(), false, null, null, null, false, CertImport.NONE, HOME);
         Stager.checkEdition(Edition.EMBEDDED, jar, null, false, false, HOME);
-        MojoExecutionException e = assertThrows(MojoExecutionException.class,
-                () -> Stager.checkEdition(Edition.FULL, jar, null, false, false, HOME));
 
         assertNull(spec.home());
         assertEquals(tmp.resolve("glassfish-embedded-all-9.0.0-M4.jar"),
                 Stager.embeddedGlassFish(spec, null, null).jar());
-        assertThat(e.getMessage(), containsString("for GlassFish Embedded, set <edition>embedded</edition>"));
+    }
+
+    /** The build says when a JAR put {@code full} or {@code web} on GlassFish Embedded, and only then. */
+    @Test
+    void aJarThatPutTheEditionOnGlassFishEmbeddedIsLogged() {
+        DistributionCoord jar = url("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-web/"
+                + "9.0.0-M4/glassfish-embedded-web-9.0.0-M4.jar");
+        DistributionCoord zip = url("https://example.org/glassfish-nightly.zip");
+        RepositorySystemSession build = new DefaultRepositorySystemSession();
+
+        Stager.logEdition(null, Edition.of(null, jar), jar, build, log);
+        Stager.logEdition("embedded-web", Edition.of("embedded-web", jar), jar, build, log);
+        Stager.logEdition("web", Edition.of("web", zip), zip, build, log);
+        assertTrue(log.infos.isEmpty(), log.infos.toString());
+
+        Stager.logEdition(" web ", Edition.of(" web ", jar), jar, build, log);
+
+        assertEquals(List.of("<edition>web</edition> with the GlassFish Embedded JAR " + jar.toGav()
+                + ": running on embedded-web"), log.infos);
+    }
+
+    /**
+     * Once per build, as each module's up, and a run after it, stage again;
+     * the next build, as under mvnd, says it again, and so does another JAR.
+     */
+    @Test
+    void theEditionIsLoggedOncePerBuild() {
+        DistributionCoord web = url("https://example.org/glassfish-embedded-web-9.0.0-M4.jar");
+        DistributionCoord all = url("https://example.org/glassfish-embedded-all-9.0.0-M4.jar");
+        RepositorySystemSession build = new DefaultRepositorySystemSession();
+
+        Stager.logEdition("web", Edition.of("web", web), web, build, log);
+        Stager.logEdition("web", Edition.of("web", web), web, build, log);
+        Stager.logEdition("web", Edition.of("web", all), all, build, log);
+        Stager.logEdition("web", Edition.of("web", web), web, new DefaultRepositorySystemSession(), log);
+
+        assertEquals(List.of(
+                "<edition>web</edition> with the GlassFish Embedded JAR " + web.toGav() + ": running on embedded-web",
+                "<edition>web</edition> with the GlassFish Embedded JAR " + all.toGav() + ": running on embedded-web",
+                "<edition>web</edition> with the GlassFish Embedded JAR " + web.toGav() + ": running on embedded-web"),
+                log.infos);
     }
 
     private static DistributionCoord url(String url) {

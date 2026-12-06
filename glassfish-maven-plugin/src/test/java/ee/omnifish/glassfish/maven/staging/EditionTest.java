@@ -163,13 +163,31 @@ class EditionTest {
                 + "glassfish-8.0.6-SNAPSHOT-nightly.zip")), is(Edition.FULL));
     }
 
-    /** An explicit edition wins, also over a JAR, which {@code Stager.checkEdition} then refuses. */
+    /** A JAR runs an explicit edition on GlassFish Embedded, as {@code embedded} or {@code embedded-web}. */
     @Test
-    void anExplicitEditionWins() {
+    void aJarRunsAnExplicitEditionOnGlassFishEmbedded() {
         DistributionCoord jarUrl = url("https://example.org/glassfish-embedded-all.jar");
+        DistributionCoord jarCoordinates = new DistributionCoord();
+        jarCoordinates.set("org.glassfish.main.extras:glassfish-embedded-web:8.0.5:jar");
 
-        assertThat(Edition.of("web", jarUrl), is(Edition.WEB));
+        assertThat(Edition.of("full", jarUrl), is(Edition.EMBEDDED));
+        assertThat(Edition.of(" Web ", jarUrl), is(Edition.EMBEDDED_WEB));
+        assertThat(Edition.of("web", jarCoordinates), is(Edition.EMBEDDED_WEB));
+        assertThat(Edition.of("embedded", jarUrl), is(Edition.EMBEDDED));
         assertThat(Edition.of("embedded-web", jarUrl), is(Edition.EMBEDDED_WEB));
+    }
+
+    /** Anything but a JAR leaves an explicit edition as it is. */
+    @Test
+    void anExplicitEditionWinsOverAnythingElse() {
+        DistributionCoord zipUrl = url("https://download.eclipse.org/ee4j/glassfish/glassfish-8.0.6-SNAPSHOT-nightly.zip");
+        DistributionCoord version = new DistributionCoord();
+        version.set("9.0.0-M4");
+
+        assertThat(Edition.of("web", zipUrl), is(Edition.WEB));
+        assertThat(Edition.of("web", version), is(Edition.WEB));
+        assertThat(Edition.of("web", null), is(Edition.WEB));
+        assertThat(Edition.of("embedded-web", zipUrl), is(Edition.EMBEDDED_WEB));
     }
 
     private static DistributionCoord url(String url) {

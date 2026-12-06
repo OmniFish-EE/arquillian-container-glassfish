@@ -143,9 +143,8 @@ public final class Stager {
 
     /**
      * Fail on what {@code edition} can't stage: an existing install or a
-     * skipped unpack for GlassFish Embedded, an Embedded JAR with overlays,
-     * which need the modules of a ZIP, or such a JAR for an edition that
-     * starts {@code domain1}.
+     * skipped unpack for GlassFish Embedded, or an Embedded JAR with
+     * overlays, which need the modules of a ZIP.
      *
      * @param homeParameter how the goal spells its explicit install root, for messages
      */
@@ -155,17 +154,29 @@ public final class Stager {
             throw new MojoExecutionException(homeParameter + " and <unpackSkip> work with the full and web editions, "
                     + "not " + edition);
         }
-        if (!Edition.isJar(distribution)) {
+        if (Edition.isJar(distribution) && overlaid) {
+            throw new MojoExecutionException("Overlays need the modules of a ZIP, not " + distribution.toGav()
+                    + ": leave out <distribution>, or name the ZIP of a GlassFish distribution");
+        }
+    }
+
+    /**
+     * Say so when the JAR {@code distribution} put the {@code <edition>}
+     * {@code given}, {@code full} or {@code web}, on GlassFish Embedded, as
+     * {@code edition}; see {@link Edition#of(String, DistributionCoord)}.
+     * Once per build: the data of the {@code build}'s repository session,
+     * which every module and goal of the build share, remembers it.
+     */
+    public static void logEdition(String given, Edition edition, DistributionCoord distribution,
+                                  RepositorySystemSession build, Log log) {
+        if (given == null || given.isBlank() || Edition.of(given) == edition) {
             return;
         }
 
-        if (!edition.isEmbedded()) {
-            throw new MojoExecutionException("<edition>" + edition + "</edition> unpacks a ZIP, not "
-                    + distribution.toGav() + "; for GlassFish Embedded, set <edition>embedded</edition>");
-        }
-        if (overlaid) {
-            throw new MojoExecutionException("Overlays need the modules of a ZIP, not " + distribution.toGav()
-                    + ": leave out <distribution>, or name the ZIP of a GlassFish distribution");
+        String message = "<edition>" + given.trim() + "</edition> with the GlassFish Embedded JAR "
+                + distribution.toGav() + ": running on " + edition;
+        if (build.getData().set(Stager.class.getName() + ":" + message, null, Boolean.TRUE)) {
+            log.info(message);
         }
     }
 

@@ -58,8 +58,9 @@ abstract class AbstractStagingMojo extends AbstractMojo {
      * {@code embedded-web} run GlassFish Embedded, with the application, in
      * a JVM of its own: from its self-contained JAR, or, when a module is
      * overlaid, from the static shell of the Full or Web ZIP. Defaults to
-     * {@code embedded} for a JAR {@code <distribution>}, and else to
-     * {@code full}.
+     * {@code full}. A JAR {@code <distribution>}, which only GlassFish
+     * Embedded runs, runs {@code full} on {@code embedded}, and {@code web}
+     * on {@code embedded-web}.
      */
     @Parameter(property = "glassfish.edition")
     private String edition;
@@ -285,7 +286,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         return spec;
     }
 
-    /** The {@code <edition>}, or without one, {@code embedded} for a JAR {@code <distribution>}, else {@code full}. */
+    /** The {@code <edition>}, {@code full} without one, on GlassFish Embedded for a JAR {@code <distribution>}. */
     protected Edition edition() throws MojoExecutionException {
         try {
             return Edition.of(edition, distribution);
@@ -294,12 +295,17 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         }
     }
 
-    /** Fail on an Embedded {@code <edition>}, which {@code goal} doesn't run yet. */
+    /** Fail on an Embedded {@code <edition>}, or a JAR {@code <distribution>}, which {@code goal} doesn't run yet. */
     protected void requireDomainEdition(String goal) throws MojoExecutionException {
-        if (edition().isEmbedded()) {
-            throw new MojoExecutionException("glassfish:" + goal + " works with the full and web editions; for "
-                    + "GlassFish Embedded, use glassfish:run");
+        if (!edition().isEmbedded()) {
+            return;
         }
+
+        // Without an Embedded <edition>, the JAR made it Embedded.
+        String jar = Edition.of(edition, null).isEmbedded() ? ""
+                : ", not the GlassFish Embedded JAR " + distribution.toGav();
+        throw new MojoExecutionException("glassfish:" + goal + " works with the full and web editions" + jar
+                + "; for GlassFish Embedded, use glassfish:run");
     }
 
     /** The post-boot commands, which on GlassFish Embedded run on every start. */
@@ -378,6 +384,7 @@ abstract class AbstractStagingMojo extends AbstractMojo {
         }
         Stager.checkEdition(edition, dist, home, unpackSkip, OverlayCoord.anyApplied(overlays, overlaySkip),
                 HOME_PARAMETER);
+        Stager.logEdition(this.edition, edition, dist, repoSession, getLog());
 
         // GlassFish Embedded runs them on every start instead.
         StagingCommands commands = edition.isEmbedded() ? StagingCommands.NONE

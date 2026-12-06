@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -239,9 +240,12 @@ class PoolLifecycleParticipantTest {
         assertFalse(PoolLifecycleParticipant.isInProcess(configured("embeddedMode", "command-line"), properties));
     }
 
-    /** Without an edition, a JAR distribution, as a URL, as text or as its property, implies an Embedded one. */
+    /**
+     * A JAR distribution, as a URL, as text or as its property, implies an
+     * Embedded edition, also over full or web.
+     */
     @Test
-    void aJarDistributionWithoutAnEditionIsHostedInProcess() {
+    void aJarDistributionIsHostedInProcess() {
         String jar = "https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
                 + "glassfish-embedded-all-9.0.0-M4.jar";
         Plugin url = configured("embeddedMode", "in-process");
@@ -260,10 +264,71 @@ class PoolLifecycleParticipantTest {
         properties.setProperty("gf.pool.embeddedMode", "in-process");
         assertTrue(PoolLifecycleParticipant.isInProcess(new Plugin(), properties));
 
+        assertTrue(PoolLifecycleParticipant.isInProcess(configured("edition", "web", "distribution", jar,
+                "embeddedMode", "in-process"), none));
+
         assertFalse(PoolLifecycleParticipant.isInProcess(configured("distribution", "https://example.org/gf.zip",
                 "embeddedMode", "in-process"), none));
-        assertFalse(PoolLifecycleParticipant.isInProcess(configured("edition", "full", "distribution", jar,
-                "embeddedMode", "in-process"), none));
+        assertFalse(PoolLifecycleParticipant.isInProcess(configured("edition", "web", "distribution",
+                "https://example.org/gf.zip", "embeddedMode", "in-process"), none));
+    }
+
+    /**
+     * A JAR under the pool's root, as sibling modules share one, counts as
+     * the same path written out does: up gets the reference resolved, after
+     * the extension published the root. A property that isn't defined still
+     * leaves the URL out.
+     */
+    @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "a file: URL takes no backslashes, as the root has there")
+    void aJarUnderThePoolRootIsHostedInProcess() {
+        File root = new File("/work/app").getAbsoluteFile();
+        String jar = "glassfish-embedded-all-9.0.0-M4.jar";
+
+        Xpp3Dom written = failsafeAfterRead(root, "file:" + root + "/" + jar);
+        Xpp3Dom referenced = failsafeAfterRead(root, "file:${gf.pool.rootDirectory}/" + jar);
+        Xpp3Dom undefined = failsafeAfterRead(root, "file:${undefined.directory}/" + jar);
+
+        assertEquals("${argLine} @{gf.pool.embeddedJvmOptions}", argLine(written));
+        assertEquals("${argLine} @{gf.pool.embeddedJvmOptions}", argLine(referenced));
+        assertNull(argLine(undefined));
+    }
+
+    private static String argLine(Xpp3Dom configuration) {
+        Xpp3Dom argLine = configuration.getChild("argLine");
+        return (argLine == null) ? null : argLine.getValue();
+    }
+
+    /**
+     * Failsafe's configuration, once the extension read a project in
+     * {@code dir} that runs the pool in-process on
+     * {@code <edition>web</edition>}, from the distribution {@code url}.
+     */
+    private static Xpp3Dom failsafeAfterRead(File dir, String url) {
+        Plugin plugin = configured("edition", "web", "embeddedMode", "in-process");
+        plugin.setGroupId(PoolLifecycleParticipant.GROUP_ID);
+        plugin.setArtifactId(PoolLifecycleParticipant.ARTIFACT_ID);
+        Xpp3Dom distribution = new Xpp3Dom("distribution");
+        Xpp3Dom urlElement = new Xpp3Dom("url");
+        urlElement.setValue(url);
+        distribution.addChild(urlElement);
+        ((Xpp3Dom) plugin.getConfiguration()).addChild(distribution);
+        Plugin failsafe = new Plugin();
+        failsafe.setGroupId("org.apache.maven.plugins");
+        failsafe.setArtifactId("maven-failsafe-plugin");
+        MavenProject project = new MavenProject();
+        project.setFile(new File(dir, "pom.xml"));
+        project.setExecutionRoot(true);
+        project.getBuild().addPlugin(plugin);
+        project.getBuild().addPlugin(failsafe);
+        MavenSession session = new MavenSession(null, null, new DefaultMavenExecutionRequest(),
+                new DefaultMavenExecutionResult());
+        session.setProjects(List.of(project));
+        session.setAllProjects(List.of(project));
+
+        new PoolLifecycleParticipant().afterProjectsRead(session);
+
+        return (Xpp3Dom) failsafe.getConfiguration();
     }
 
     /**

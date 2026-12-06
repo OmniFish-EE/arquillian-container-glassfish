@@ -149,9 +149,9 @@ build isn't running tests there's no reason to pay for a pool.
 
 | Parameter         | Property               | Default                          | Notes                                                                  |
 | ----------------- | ---------------------- | -------------------------------- | ---------------------------------------------------------------------- |
-| `edition`         | `gf.pool.edition`      | `full`, or `embedded` for a JAR  | `full` or `web`, a `domain1` per slot, or `embedded` or `embedded-web`, GlassFish Embedded, a child JVM per deployment, or in the test JVM. Without one, a JAR `distribution` runs on `embedded`, and anything else on `full`. See *Running tests on GlassFish Embedded*. |
+| `edition`         | `gf.pool.edition`      | `full`, or `embedded` for a JAR  | `full` or `web`, a `domain1` per slot, or `embedded` or `embedded-web`, GlassFish Embedded, a child JVM per deployment, or in the test JVM. A JAR `distribution` runs on GlassFish Embedded: on `embedded`, or with `web`, on `embedded-web`. See *Running tests on GlassFish Embedded*. |
 | `version`         | `gf.pool.version`      | (none)                           | The GlassFish version, for the artifact `<edition>` names. `<distribution>` overrides it, and with `<poolSource>`, it doesn't apply. |
-| `embeddedMode`    | `gf.pool.embeddedMode` | `command-line`                   | How GlassFish Embedded starts on an Embedded edition: `command-line`, a child JVM per deployment or run, or `in-process`, in the JVM that asks: the test JVM, or for `run`, Maven's. See *GlassFish Embedded in the test JVM* and *In Maven's JVM*. `full` and `web` ignore it. |
+| `embeddedMode`    | `gf.pool.embeddedMode` | `command-line`                   | How GlassFish Embedded starts on an Embedded edition: `command-line`, a child JVM per deployment or run, or `in-process`, in the JVM that asks: the test JVM, or for `run`, Maven's. See *GlassFish Embedded in the test JVM* and *In Maven's JVM*. `full` and `web` ignore it, unless a JAR `distribution` puts them on GlassFish Embedded. |
 | `distribution`    | `gf.pool.distribution` | (none)                           | Optional GAV of a GlassFish dist to resolve and unpack into `stageDir`, overriding `<version>`. Only `<version>` is required; `groupId`/`artifactId`/`type` default to the artifact of `<edition>`, `org.glassfish.main.distributions`/`glassfish`/`zip` by default. Or a `<url>` to download a ZIP, or GlassFish Embedded's JAR, from; a blank one is left out. Also takes text: a version, `groupId:artifactId:version[:type[:classifier]]`, or a URL, so `-Dgf.pool.distribution=https://…/glassfish-8.0.6-SNAPSHOT-nightly.zip` runs a pom that doesn't configure `<distribution>` on that nightly. See *GlassFish from a URL* in the [GlassFish Maven Plugin](../glassfish-maven-plugin/README.md#glassfish-from-a-url). |
 | `stageDir`        | `gf.pool.stageDir`     | `target/dist`, see *Defaults*    | Where the dist zip is unpacked.                                        |
 | `unpackSkip`      | `gf.pool.unpack.skip`  | `false`                          | Skip the unpack — assume `poolSource` already points at a staged install. |
@@ -586,7 +586,8 @@ $ mvn glassfish-pool:run
 
 ### In Maven's JVM
 
-On an Embedded `<edition>` with `<embeddedMode>in-process</embeddedMode>`,
+On an Embedded `<edition>`, or a JAR `<distribution>`, with
+`<embeddedMode>in-process</embeddedMode>`,
 the Maven that runs `glassfish-pool:run` hosts GlassFish Embedded itself, on
 the ports of the slot it leases, one slot per invocation, as for tests:
 
@@ -767,9 +768,10 @@ own, as `run` loads it in Maven's JVM.
   When the container stops, GlassFish stops, is disposed of, and its runtime
   shuts down, so a test JVM that failsafe reuses can boot it again. Then the
   slot is released.
-- **What the extension gives failsafe,** when `<edition>`, or without one,
+- **What the extension gives failsafe,** when an Embedded `<edition>`, or
   a JAR `<distribution>`, and `<embeddedMode>` are in the plugin's
-  configuration, or properties:
+  configuration, or properties, also with a `<url>` under
+  `${gf.pool.rootDirectory}`:
   GlassFish's module options, at the end of the `argLine`:
   `@{gf.pool.embeddedJvmOptions}`, which `up` sets. Without an `argLine` of
   its own, failsafe's takes the `argLine` property, as jacoco and

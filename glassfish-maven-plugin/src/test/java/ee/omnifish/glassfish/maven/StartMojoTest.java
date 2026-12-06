@@ -430,6 +430,22 @@ class StartMojoTest {
                 + "GlassFish Embedded, use glassfish:run"));
     }
 
+    /** A JAR runs also {@code <edition>full</edition>} on GlassFish Embedded, so start says it's the JAR. */
+    @Test
+    void startDoesntRunAJarWithTheFullEdition() throws Exception {
+        StartMojo start = new StartMojo();
+        DistributionCoord jar = new DistributionCoord();
+        jar.setUrl("https://repo1.maven.org/maven2/org/glassfish/main/extras/glassfish-embedded-all/9.0.0-M4/"
+                + "glassfish-embedded-all-9.0.0-M4.jar");
+        set(start, "edition", "full");
+        set(start, "distribution", jar);
+
+        MojoExecutionException e = assertThrows(MojoExecutionException.class, start::execute);
+
+        assertThat(e.getMessage(), equalTo("glassfish:start works with the full and web editions, not the "
+                + "GlassFish Embedded JAR " + jar.toGav() + "; for GlassFish Embedded, use glassfish:run"));
+    }
+
     /** Set a parameter of {@code mojo}, as Maven would. */
     private static void set(AbstractStagingMojo mojo, String parameter, Object value) throws Exception {
         Field field = AbstractStagingMojo.class.getDeclaredField(parameter);
