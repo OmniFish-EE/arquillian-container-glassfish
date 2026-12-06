@@ -132,8 +132,10 @@
                     <systemProperties>
                         pool.it.sysprop=present
                     </systemProperties>
+                    <!-- GlassFish's own command runner takes the password file after the subcommand. -->
                     <postBootCommands>
                         create-system-properties pool.it.postboot=applied
+                        create-file-user --groups g1 alice --passwordfile ${project.basedir}/password.txt
                     </postBootCommands>
                     <postStartCommands>
                         create-system-properties "pool.it.poststart=applied after start"

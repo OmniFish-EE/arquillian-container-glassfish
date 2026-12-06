@@ -129,7 +129,7 @@ final class HostedSlot implements AutoCloseable {
             commands.addAll(configuration.getPostBootCommandList());
             commands.addAll(configuration.getPostStartCommandList());
             HostedGlassFish runner = glassfish;
-            PostBootCommands.run(commands, (command, args) -> runner.run(command, args.toArray(String[]::new)),
+            PostBootCommands.runInProcess(commands, (command, args) -> runner.run(command, args.toArray(String[]::new)),
                     poolConfig.setup().failOnCommandError());
             LOG.info("Started GlassFish Embedded in this test JVM, on pool slot " + slot + " (http=" + ports.http()
                     + ")");

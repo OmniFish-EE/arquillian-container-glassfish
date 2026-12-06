@@ -103,7 +103,7 @@ final class HostedRun implements AutoCloseable {
             hosted = HostedGlassFish.start(loader, HostedGlassFish.Settings.of(glassfish, workDir, ports)
                     .systemProperties(poolConfig.setup().systemProperties()));
             HostedGlassFish commands = hosted;
-            PostBootCommands.run(poolConfig.setup().childCommands(),
+            PostBootCommands.runInProcess(poolConfig.setup().childCommands(),
                     (command, args) -> commands.run(command, args.toArray(String[]::new)),
                     poolConfig.setup().failOnCommandError());
 

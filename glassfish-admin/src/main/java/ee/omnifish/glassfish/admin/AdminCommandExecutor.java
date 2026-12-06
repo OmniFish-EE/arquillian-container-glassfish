@@ -28,7 +28,8 @@ public interface AdminCommandExecutor {
      * lead with an asadmin utility option such as {@code --passwordfile <file>}.
      * Implementations therefore append {@code command} and {@code arguments}
      * verbatim, in order, after asadmin's own options — asadmin accepts utility
-     * options in any order ahead of the subcommand.
+     * options in any order ahead of the subcommand. Through
+     * {@link PostBootCommands#runInProcess}, it's the subcommand.
      *
      * @param command the first token of the command line
      * @param arguments the remaining tokens, in order

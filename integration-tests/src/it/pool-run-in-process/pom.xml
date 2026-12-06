@@ -85,6 +85,10 @@
                     <systemProperties>
                         run.marker=from-the-pool
                     </systemProperties>
+                    <!-- GlassFish's own command runner, in Maven's JVM, takes the password file after the subcommand. -->
+                    <postBootCommands>
+                        create-file-user --groups g1 alice --passwordfile ${gf.pool.rootDirectory}/password.txt
+                    </postBootCommands>
                 </configuration>
                 <executions>
                     <execution>

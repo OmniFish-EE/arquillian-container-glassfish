@@ -196,6 +196,51 @@ class PostBootCommandsTest {
         assertTrue(e.getMessage().contains("More than one --passwordfile"), e.getMessage());
     }
 
+    // --- In process, where GlassFish's own command runner wants the subcommand first ---
+
+    /**
+     * GlassFish looks up the first word as the subcommand, and reads the
+     * passwords from a --passwordfile among the options; a line written for
+     * asadmin works too.
+     */
+    @Test
+    void runInProcessKeepsTheSubcommandFirst() {
+        List<String[]> captured = new ArrayList<>();
+        PostBootCommands.runInProcess(List.of(
+                "create-file-user --groups student student --passwordfile /tmp/password.txt",
+                "--passwordfile /tmp/password.txt create-file-user --groups printer printer",
+                "--passwordfile=/tmp/password.txt create-file-user alarm",
+                "create-system-properties a=b"),
+                (command, args) -> captured.add(prepend(command, args)), true);
+
+        assertArrayEquals(new String[] { "create-file-user", "--passwordfile", "/tmp/password.txt", "--groups",
+                "student", "student" }, captured.get(0));
+        assertArrayEquals(new String[] { "create-file-user", "--passwordfile", "/tmp/password.txt", "--groups",
+                "printer", "printer" }, captured.get(1));
+        assertArrayEquals(new String[] { "create-file-user", "--passwordfile=/tmp/password.txt", "alarm" },
+                captured.get(2));
+        assertArrayEquals(new String[] { "create-system-properties", "a=b" }, captured.get(3));
+    }
+
+    /** For GlassFish to report. */
+    @Test
+    void inProcessAPasswordFileWithoutAValueStaysWhereItIs() {
+        List<String> words = List.of("create-file-user", "alarm", "--passwordfile");
+
+        assertEquals(words, PostBootCommands.subcommandFirst(words));
+    }
+
+    @Test
+    void inProcessTwoPasswordFilesFailTheCommandToo() {
+        CommandFailedException e = assertThrows(CommandFailedException.class,
+                () -> PostBootCommands.runInProcess(List.of("create-file-user --passwordfile /a --passwordfile=/b joe"),
+                        (command, args) -> {
+                            throw new AssertionError("ran " + command);
+                        }, true));
+
+        assertTrue(e.getMessage().contains("More than one --passwordfile"), e.getMessage());
+    }
+
     private static String[] prepend(String command, List<String> args) {
         List<String> all = new ArrayList<>();
         all.add(command);
