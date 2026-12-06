@@ -13,6 +13,7 @@ package ee.omnifish.glassfish.admin;
 import java.lang.System.Logger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 import static java.lang.System.Logger.Level.WARNING;
 
@@ -25,7 +26,9 @@ import static java.lang.System.Logger.Level.WARNING;
  * <p>The plugins' command lists go through {@link #run} instead, which can
  * stop at the first failure. Both split lines with the quote-aware
  * {@link #words}, and move a {@code --passwordfile} after the subcommand in
- * front of it; see {@link #passwordFileFirst}.
+ * front of it; see {@link #passwordFileFirst}. {@link #runInProcess}, for a
+ * GlassFish in this JVM, keeps the subcommand first instead; see
+ * {@link #subcommandFirst}.
  */
 public final class PostBootCommands {
 
@@ -63,10 +66,24 @@ public final class PostBootCommands {
      * failure is logged and the list continues.
      */
     public static void run(List<String> commandLines, AdminCommandExecutor executor, boolean failOnError) {
+        run(commandLines, executor, failOnError, PostBootCommands::passwordFileFirst);
+    }
+
+    /**
+     * Run each command line as {@link #run} does, on a GlassFish in this JVM,
+     * whose command runner takes the subcommand first; see
+     * {@link #subcommandFirst}.
+     */
+    public static void runInProcess(List<String> commandLines, AdminCommandExecutor executor, boolean failOnError) {
+        run(commandLines, executor, failOnError, PostBootCommands::subcommandFirst);
+    }
+
+    private static void run(List<String> commandLines, AdminCommandExecutor executor, boolean failOnError,
+                            UnaryOperator<List<String>> order) {
         for (String commandLine : commandLines) {
             try {
                 // Also a line that can't be read fails as a command, so the caller's policy covers it.
-                List<String> words = passwordFileFirst(words(commandLine));
+                List<String> words = order.apply(words(commandLine));
                 if (words.isEmpty()) {
                     continue;
                 }
@@ -162,6 +179,45 @@ public final class PostBootCommands {
         List<String> ordered = new ArrayList<>(passwordFile);
         ordered.addAll(rest);
         return ordered;
+    }
+
+    /**
+     * {@code words} with the subcommand first, and a
+     * {@code --passwordfile <file>} or {@code --passwordfile=<file>} right
+     * after it. That's how GlassFish's own command runner, in the JVM that
+     * runs GlassFish, takes it: it looks up the first word as the
+     * subcommand, and reads the passwords from a {@code --passwordfile}
+     * among the options. A line written for {@code asadmin}, with it in
+     * front, works too.
+     *
+     * @throws IllegalArgumentException if the line has more than one
+     */
+    public static List<String> subcommandFirst(List<String> words) {
+        List<String> ordered = passwordFileFirst(words);
+        int option = passwordFileLength(ordered);
+        if (option == 0 || ordered.size() == option) {
+            return ordered;
+        }
+
+        List<String> subcommandFirst = new ArrayList<>();
+        subcommandFirst.add(ordered.get(option));
+        subcommandFirst.addAll(ordered.subList(0, option));
+        subcommandFirst.addAll(ordered.subList(option + 1, ordered.size()));
+        return subcommandFirst;
+    }
+
+    /** How many of {@code words} the {@code --passwordfile} they start with takes: 0, 1 or 2. */
+    private static int passwordFileLength(List<String> words) {
+        if (words.isEmpty()) {
+            return 0;
+        }
+
+        String first = words.get(0);
+        if (first.startsWith(PASSWORD_FILE + "=")) {
+            return 1;
+        }
+
+        return (first.equals(PASSWORD_FILE) && words.size() > 1) ? 2 : 0;
     }
 
     /** A command failed while {@link #run} was told to stop at the first failure. */
