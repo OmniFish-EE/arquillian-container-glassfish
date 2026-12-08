@@ -270,6 +270,17 @@ that builds once and is torn down has no use for a cache anyway.
   the build fails; a `file:` URL, or Maven coordinates, work offline.
 - Maven's proxy settings apply, `nonProxyHosts` included, also to each
   redirect, but credentials for a proxy aren't sent.
+- Next to the download, a file with `.sha256` added to its name holds its
+  SHA-256, as `sha256sum` writes it, so `sha256sum -c` checks it there. The
+  log gives it too: `Downloaded … in 12 s, SHA-256 …`. A `file:` URL's file
+  gets none.
+
+So a CI script can say which GlassFish it tested. After the build, in the
+directory Maven ran in:
+
+```bash
+GLASSFISH_SHA=$(cut -d' ' -f1 target/glassfish-downloads/*/*.sha256)
+```
 
 To download once for several builds, or with credentials, download it
 yourself, for instance with the `download-maven-plugin`, and give its
