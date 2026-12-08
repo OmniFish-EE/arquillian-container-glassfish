@@ -87,6 +87,11 @@ try {
     assert first.contains("Unpacking ${zipUrl} to ")
     assert properties(marker).getProperty('distribution') == zipUrl
     assert downloadOf(basedir, zipUrl).size() == files[zipPath].size()
+    // Its SHA-256, next to it as sha256sum writes it, and in the log, for a CI script to say what it tested.
+    def zipSha256 = MessageDigest.getInstance('SHA-256').digest(files[zipPath].bytes).encodeHex().toString()
+    assert first.contains("SHA-256 ${zipSha256}")
+    def download = downloadOf(basedir, zipUrl)
+    assert new File(download.path + '.sha256').text == "${zipSha256}  ${download.name}\n".toString()
     def staged = marker.text
 
     // 2. Again: downloaded again, and with the same bytes, the install isn't staged again.

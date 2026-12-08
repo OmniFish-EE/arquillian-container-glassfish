@@ -7,12 +7,14 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayOutputStream;
@@ -95,6 +97,16 @@ class DistributionDownloadTest {
         assertThat(log.infos, hasItem(containsString("Downloading " + server.uri(NIGHTLY))));
     }
 
+    /** Its SHA-256 goes next to it, as sha256sum writes it, and in the log, for a CI script to say what it tested. */
+    @Test
+    void aDownloadsSha256GoesNextToItAndInTheLog() throws Exception {
+        Path file = download(new DefaultSessionData()).resolve(url(NIGHTLY));
+
+        assertThat(Files.readString(file.resolveSibling("glassfish-8.0.6-SNAPSHOT-nightly.zip.sha256")),
+                equalTo(sha256(server.body) + "  glassfish-8.0.6-SNAPSHOT-nightly.zip\n"));
+        assertThat(log.infos, hasItem(containsString(", SHA-256 " + sha256(server.body))));
+    }
+
     /** Once per build: also for another module's staging, which downloads through a download of its own. */
     @Test
     void aBuildDownloadsOnce() throws Exception {
@@ -137,7 +149,9 @@ class DistributionDownloadTest {
         assertThat(second, equalTo(first));
         assertThat(Files.readAllBytes(second), equalTo(server.body));
         assertThat(server.requests, contains(NIGHTLY, NIGHTLY));
-        assertThat(entries(second.getParent()), contains(second.getFileName().toString()));
+        assertThat(entries(second.getParent()), containsInAnyOrder(second.getFileName().toString(),
+                second.getFileName() + ".sha256"));
+        assertThat(Files.readString(DistributionDownload.checksumOf(second)), startsWith(sha256(server.body) + " "));
     }
 
     /** Two URLs with the same file name each get a directory of their own. */
@@ -234,7 +248,9 @@ class DistributionDownloadTest {
         assertThat(e.getMessage(), containsString("Downloading " + server.uri(NIGHTLY)
                 + " failed: it isn't a ZIP or a JAR"));
         assertThat(Files.readAllBytes(earlier), equalTo(a));
-        assertThat(entries(earlier.getParent()), contains(earlier.getFileName().toString()));
+        assertThat(entries(earlier.getParent()), containsInAnyOrder(earlier.getFileName().toString(),
+                earlier.getFileName() + ".sha256"));
+        assertThat(Files.readString(DistributionDownload.checksumOf(earlier)), startsWith(sha256(a) + " "));
     }
 
     @Test
@@ -246,7 +262,19 @@ class DistributionDownloadTest {
         assertThat(offline, equalTo(earlier));
         assertThat(server.requests, contains(NIGHTLY));
         assertThat(log.infos, hasItem("Offline, using " + earlier + ", which an earlier build downloaded from "
-                + server.uri(NIGHTLY)));
+                + server.uri(NIGHTLY) + ", SHA-256 " + sha256(server.body)));
+    }
+
+    /** A download that a build without the SHA-256 file left gets one offline too. */
+    @Test
+    void offlineWritesAMissingSha256() throws Exception {
+        Path earlier = download(new DefaultSessionData()).resolve(url(NIGHTLY));
+        Files.delete(DistributionDownload.checksumOf(earlier));
+
+        offline(new DefaultSessionData()).resolve(url(NIGHTLY));
+
+        assertThat(Files.readString(DistributionDownload.checksumOf(earlier)),
+                equalTo(sha256(server.body) + "  glassfish-8.0.6-SNAPSHOT-nightly.zip\n"));
     }
 
     @Test
@@ -267,6 +295,7 @@ class DistributionDownloadTest {
 
         assertThat(file, equalTo(zip));
         assertThat(Files.exists(downloads()), is(false));
+        assertThat(entries(tmp), not(hasItem("glassfish.zip.sha256")));
     }
 
     /**
@@ -366,8 +395,11 @@ class DistributionDownloadTest {
     }
 
     private static String sha256(String text) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8));
-        return String.format("%064x", new BigInteger(1, digest));
+        return sha256(text.getBytes(UTF_8));
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return String.format("%064x", new BigInteger(1, MessageDigest.getInstance("SHA-256").digest(bytes)));
     }
 
     /** A distribution ZIP whose install {@code root} holds {@code marker.txt}, the same bytes on every call. */

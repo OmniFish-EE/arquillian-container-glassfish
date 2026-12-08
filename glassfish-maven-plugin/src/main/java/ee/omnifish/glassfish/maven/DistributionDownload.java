@@ -18,6 +18,7 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -30,6 +31,7 @@ import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -66,6 +68,10 @@ import ee.omnifish.glassfish.maven.staging.DistributionCoord;
  * same bytes downloaded again, also by a build in a sibling module, don't
  * stage the install again.
  *
+ * <p>Next to a download, {@link #CHECKSUM_SUFFIX} holds its SHA-256, as
+ * {@code sha256sum} writes it, which the log also gives: a CI script can say
+ * which GlassFish it tested. A {@code file:} URL's file gets none.
+ *
  * <p>Redirects are followed one hop at a time, each through the proxy for its
  * own host. Offline, the file an earlier build left is used, if there's one.
  *
@@ -79,6 +85,9 @@ final class DistributionDownload {
 
     /** Where downloads go, in the directory Maven runs in. */
     static final String DIRECTORY = "target/glassfish-downloads";
+
+    /** What a download's name gets, for the file with its SHA-256. */
+    static final String CHECKSUM_SUFFIX = ".sha256";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
 
@@ -143,14 +152,26 @@ final class DistributionDownload {
         return file;
     }
 
-    /** Download {@code uri} to {@code file}, or offline, use the one an earlier build left there. */
+    /**
+     * Download {@code uri} to {@code file}, or offline, use the one an earlier
+     * build left there. Either way, its SHA-256 goes next to it, also when the
+     * build before didn't write one.
+     */
     private void fetch(URI uri, Path file) throws IOException {
         if (offline) {
             if (!Files.isRegularFile(file)) {
                 throw new IOException("Offline, and no earlier build left a download of " + uri + " in " + directory
                         + "; build online, or give a file: URL or Maven coordinates");
             }
-            log.info("Offline, using " + file + ", which an earlier build downloaded from " + uri);
+
+            MessageDigest digest = sha256();
+            try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+                in.transferTo(OutputStream.nullOutputStream());
+            }
+            String sha256 = hex(digest.digest());
+            writeChecksum(file, sha256);
+            log.info("Offline, using " + file + ", which an earlier build downloaded from " + uri + ", SHA-256 "
+                    + sha256);
             return;
         }
 
@@ -179,15 +200,42 @@ final class DistributionDownload {
         // permissions the umask doesn't set.
         Path part = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".part");
         try {
-            long size = Files.copy(body, part);
+            MessageDigest digest = sha256();
+            long size = Files.copy(new DigestInputStream(body, digest), part);
             if (length.isPresent() && size != length.getAsLong()) {
                 throw new IOException("Downloading " + uri + " failed: it ended after " + size + " of "
                         + length.getAsLong() + " bytes");
             }
             requireZip(uri, part);
 
+            // An earlier build's SHA-256 goes first, so none is left next to bytes it doesn't describe.
+            Files.deleteIfExists(checksumOf(file));
             Files.move(part, file, REPLACE_EXISTING, ATOMIC_MOVE);
-            log.info("Downloaded " + uri + " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds() + " s");
+            String sha256 = hex(digest.digest());
+            writeChecksum(file, sha256);
+            log.info("Downloaded " + uri + " in " + Duration.ofNanos(System.nanoTime() - start).toSeconds()
+                    + " s, SHA-256 " + sha256);
+        } finally {
+            Files.deleteIfExists(part);
+        }
+    }
+
+    /** The file with {@code file}'s SHA-256. */
+    static Path checksumOf(Path file) {
+        return file.resolveSibling(file.getFileName() + CHECKSUM_SUFFIX);
+    }
+
+    /**
+     * Write {@code sha256} next to {@code file}, as {@code sha256sum} does, so
+     * {@code sha256sum -c} checks it in that directory. Moved into place, as
+     * a download is, so it's never read half written.
+     */
+    private static void writeChecksum(Path file, String sha256) throws IOException {
+        Path checksum = checksumOf(file);
+        Path part = checksum.resolveSibling(checksum.getFileName() + "." + UUID.randomUUID() + ".part");
+        try {
+            Files.writeString(part, sha256 + "  " + file.getFileName() + "\n");
+            Files.move(part, checksum, REPLACE_EXISTING, ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(part);
         }
