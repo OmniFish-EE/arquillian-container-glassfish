@@ -362,9 +362,9 @@ layout.
 - `--passwordfile <file>`, or `--passwordfile=<file>`, may come anywhere on
   the line, as in `create-file-user --groups staff j2ee --passwordfile
   ${project.build.testOutputDirectory}/j2ee.pass`. It's moved in front of
-  the subcommand, where `asadmin` needs it. With
-  `<embeddedMode>in-process</embeddedMode>`, the subcommand goes first
-  instead, as GlassFish's own command runner reads the file. A line with
+  the subcommand, where `asadmin` needs it. On GlassFish Embedded, in a
+  child JVM or in-process, the subcommand goes first instead, with the
+  option right after it, as GlassFish reads the file itself. A line with
   two of them fails.
 - With `failOnCommandError`, on by default, a failed command fails `up`, or
   the lease of the test JVM that created the slot. After a

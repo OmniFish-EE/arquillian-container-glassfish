@@ -27,8 +27,8 @@ import static java.lang.System.Logger.Level.WARNING;
  * stop at the first failure. Both split lines with the quote-aware
  * {@link #words}, and move a {@code --passwordfile} after the subcommand in
  * front of it; see {@link #passwordFileFirst}. {@link #runInProcess}, for a
- * GlassFish in this JVM, keeps the subcommand first instead; see
- * {@link #subcommandFirst}.
+ * GlassFish in this JVM, keeps the subcommand first instead, as GlassFish
+ * Embedded's command line does; see {@link #subcommandFirst}.
  */
 public final class PostBootCommands {
 
@@ -185,10 +185,10 @@ public final class PostBootCommands {
      * {@code words} with the subcommand first, and a
      * {@code --passwordfile <file>} or {@code --passwordfile=<file>} right
      * after it. That's how GlassFish's own command runner, in the JVM that
-     * runs GlassFish, takes it: it looks up the first word as the
-     * subcommand, and reads the passwords from a {@code --passwordfile}
-     * among the options. A line written for {@code asadmin}, with it in
-     * front, works too.
+     * runs GlassFish, takes it, also from GlassFish Embedded's command line:
+     * it looks up the first word as the subcommand, and reads the passwords
+     * from a {@code --passwordfile} among the options. A line written for
+     * {@code asadmin}, with it in front, works too.
      *
      * @throws IllegalArgumentException if the line has more than one
      */

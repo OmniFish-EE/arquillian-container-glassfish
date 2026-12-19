@@ -669,9 +669,10 @@ until Ctrl+C stops it.
 - **Commands:** `postBootCommands`, then `postStartCommands`, run on every
   start, before the deploy: GlassFish Embedded keeps no domain between
   starts. A failed one ends the start, also with `failOnCommandError` set to
-  `false`. A value with spaces needs quotes, as for `asadmin`. Restarts
-  don't apply, so `postBootRestart` doesn't, and neither do commands that
-  only take effect after one, such as `create-jvm-options`.
+  `false`. A value with spaces needs quotes, as for `asadmin`. A
+  `--passwordfile` goes right after the subcommand, wherever the line has
+  it. Restarts don't apply, so `postBootRestart` doesn't, and neither do
+  commands that only take effect after one, such as `create-jvm-options`.
 - **The working directory:** GlassFish Embedded runs in a directory of its
   own, `target/glassfish-embedded/run-<pid>`, with a copy of the archive,
   which it deploys by its file name. `run` removes it when it ends. An

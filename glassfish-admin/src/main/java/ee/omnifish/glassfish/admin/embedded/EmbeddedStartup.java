@@ -17,8 +17,6 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import ee.omnifish.glassfish.admin.PostBootCommands;
-
 /**
  * Follows the output of a GlassFish Embedded child until it has deployed the
  * application, from the records its main class logs of the startup commands
@@ -126,7 +124,7 @@ public final class EmbeddedStartup {
     private static int count(List<String> commands, String name) {
         int count = 0;
         for (String command : commands) {
-            List<String> words = PostBootCommands.words(command);
+            List<String> words = EmbeddedCommand.words(command);
             if (!words.isEmpty() && words.get(0).equals(name)) {
                 count++;
             }

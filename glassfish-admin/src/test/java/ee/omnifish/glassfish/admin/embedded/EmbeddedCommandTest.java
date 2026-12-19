@@ -228,6 +228,29 @@ class EmbeddedCommandTest {
                 EmbeddedCommand.CONTEXT_ROOT_QUERY));
     }
 
+    /**
+     * GlassFish takes an argument that starts with - for an option of its own, and the next one
+     * for its value, so the password file goes after the subcommand, as asadmin's spelling puts
+     * it in front.
+     */
+    @Test
+    void theCommandsComeWithTheSubcommandFirst() throws IOException {
+        List<String> line = new EmbeddedCommand(EmbeddedGlassFish.jar(tmp, tmp.resolve("embedded.jar"), null, null),
+                "shop.war", true)
+                .commands(List.of(
+                        "--passwordfile \"/my dir/alice.pass\" create-file-user --groups g1 alice",
+                        "create-file-user --groups g2 bob --passwordfile=/bob.pass",
+                        "set a.b=c"))
+                .build();
+
+        assertThat(line.subList(line.size() - 5, line.size()), contains(
+                "create-file-user --passwordfile /my\\ dir/alice.pass --groups g1 alice",
+                "create-file-user --passwordfile=/bob.pass --groups g2 bob",
+                "set a.b=c",
+                "deploy shop.war",
+                EmbeddedCommand.CONTEXT_ROOT_QUERY));
+    }
+
     @Test
     void onlyAWarIsQueriedForItsContextRoot() throws IOException {
         List<String> line = new EmbeddedCommand(EmbeddedGlassFish.jar(tmp, tmp.resolve("embedded.jar"), null, null),

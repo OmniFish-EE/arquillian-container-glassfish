@@ -94,6 +94,25 @@ class EmbeddedStartupTest {
         }
     }
 
+    /**
+     * Nor do startup commands with the password file in front, as they run with the subcommand
+     * first. Counted short, the helper's query would end the start, with the helper's context root.
+     */
+    @Test
+    void theStartupCommandsWithThePasswordFileInFrontDontCountEither() throws Exception {
+        List<String> commands = List.of(
+                "get configs.config.server-config.network-config.network-listeners.network-listener.*.port",
+                "--passwordfile password.txt deploy alpha.war",
+                "--passwordfile password.txt get applications.application.*.context-root");
+        EmbeddedStartup startup = new EmbeddedStartup(true, commands);
+
+        feedUntilStarted(startup, "war-startup-commands-messages.log");
+
+        assertThat(startup.isStarted(), is(true));
+        assertThat(startup.name(), equalTo("shop"));
+        assertThat(startup.contextRoots(), contains("/descriptor-shop"));
+    }
+
     /** With its servlets listed, a WAR has started once they are known, by its context root. */
     @Test
     void aWarsServletsAreKnownOnceListed() throws Exception {
