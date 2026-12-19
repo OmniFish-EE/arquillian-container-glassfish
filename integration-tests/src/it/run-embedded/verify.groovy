@@ -49,6 +49,16 @@ def page = { String url ->
     connection.inputStream.text
 }
 
+// The status of a page with BASIC credentials, and its body when it's 200.
+def loggedIn = { String url, String user, String password ->
+    def connection = new URL(url).openConnection()
+    connection.connectTimeout = 10_000
+    connection.readTimeout = 30_000
+    connection.setRequestProperty('Authorization', 'Basic ' + "${user}:${password}".bytes.encodeBase64())
+    int status = connection.responseCode
+    status == 200 ? "200 ${connection.inputStream.text.trim()}".toString() : String.valueOf(status)
+}
+
 // What run prints after the URL: where a debugger attaches.
 def printed = { String logName, String what ->
     def value = (new File(basedir, logName).text =~ /${what} at (\S+)/).with { it.find() ? it.group(1) : null }
@@ -126,6 +136,10 @@ try {
     assert url == 'http://localhost:8080/run-embedded-it/'
     assert new File(basedir, 'run-1.log').text.contains('http-listener.port=8080')
     assert page(url).contains('marker: from a post-boot command')
+    // alice, whom a post-boot command made, logs in to the file realm, which needs a login.conf; a wrong password
+    // doesn't, so she does for the right reason.
+    assert loggedIn("${url}user.jsp", 'alice', 'secret1') == '200 alice'
+    assert loggedIn("${url}user.jsp", 'alice', 'wrong') == '401'
     assert page("${url}trust.jsp?port=${trusted.address.port}").contains('reply from server.p12')
     assert page("${url}trust.jsp?port=${untrusted.address.port}").contains('javax.net.ssl.SSLHandshakeException')
     // GlassFish's own *:9009, on localhost only.

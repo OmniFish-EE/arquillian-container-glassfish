@@ -41,6 +41,10 @@ import ee.omnifish.glassfish.admin.PostBootCommands;
  * takes an argument that starts with {@code -} for an option of its own,
  * with the next argument as its value, so each command is passed with its
  * subcommand first ({@link #words}).
+ *
+ * <p>The child's JAAS login configuration is its domain directory's
+ * {@code login.conf} ({@link EmbeddedWorkDir}), unless the JVM options give
+ * another.
  */
 public final class EmbeddedCommand {
 
@@ -161,6 +165,9 @@ public final class EmbeddedCommand {
         boolean windows = File.separatorChar == '\\';
         List<String> line = new ArrayList<>();
         line.add(Paths.get(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java").toString());
+        // The domain directory's, as GlassFish's own would be empty; before the user's options, so one of theirs wins.
+        line.add("-D" + EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY + "=" + EmbeddedWorkDir.DOMAIN_DIR + "/"
+                + EmbeddedWorkDir.LOGIN_CONF);
         line.addAll(jvmOptions);
         if (debug || suspend) {
             line.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=" + (suspend ? "y" : "n") + ",address="

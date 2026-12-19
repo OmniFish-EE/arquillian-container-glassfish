@@ -715,6 +715,14 @@ JVM leases, and the undeploy ends that child.
   GlassFish's master password. For the JAR, that's a copy of the JDK's trust
   anchors with the certificates, or `<trustStore>`; for the static shell,
   `domain1`'s truststore, or `<trustStore>`.
+- **Users of the `file` realm:** since 7.1.0, GlassFish Embedded has no
+  `keyfile` and no `login.conf` of its own, so `create-file-user` would fail,
+  and so would its users' logins. Each child's domain directory, and each
+  GlassFish in a test JVM, gets both: an empty `keyfile`, and the static
+  shell's `domain1`'s `login.conf`, or for the JAR, that of GlassFish's
+  domain template, as `java.security.auth.login.config`.
+  `java.security.auth.login.config` in `<systemProperties>`, or already set
+  in the test JVM, names another.
 - **The debugger:** with `glassfish.debug`, on `up` or in the test JVM,
   each child listens on localhost, on its slot's debug port, so a debugger
   attaches anew for each deployment. With `glassfish.suspend` in the test

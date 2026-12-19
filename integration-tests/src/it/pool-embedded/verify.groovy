@@ -32,6 +32,8 @@ def ranAll = { String test ->
     ['tests="1"', 'failures="0"', 'errors="0"', 'skipped="0"'].each { assert suite.contains(it) : suite }
 }
 ranAll('TwoDeploymentsIT')
+// alice, whom a post-boot command made, logged in to the file realm, which needs a login.conf.
+ranAll('FileRealmLoginIT')
 
 def answers = { int port ->
     try {
@@ -99,6 +101,7 @@ assert overlayLog.contains('Overlaid ')
 assert summary('one-jvm').contains('<skipped>0</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
 ranAll('TwoDeploymentsIT')
+ranAll('FileRealmLoginIT')
 assert records().isEmpty()
 
 // The invoker counts a script that returns anything but true or null as failed.

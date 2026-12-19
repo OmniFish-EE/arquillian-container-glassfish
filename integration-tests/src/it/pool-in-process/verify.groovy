@@ -22,6 +22,17 @@ assert summary('one-jvm').contains('<skipped>1</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
 assert summary('manual').contains('<completed>12</completed>')
 
+// A test that ran its one test and passed, by its own report, which the overlay build below cleans away.
+def ranAll = { String test ->
+    def report = new File(basedir, "target/failsafe-reports/TEST-ee.omnifish.arquillian.container.glassfish.pool."
+            + "inprocess.it.${test}.xml")
+    assert report.exists() : "${test} didn't run"
+    def suite = (report.text =~ /<testsuite [^>]*>/)[0]
+    ['tests="1"', 'failures="0"', 'errors="0"', 'skipped="0"'].each { assert suite.contains(it) : suite }
+}
+// alice, whom a post-boot command made, logged in to the file realm, which needs a login.conf.
+ranAll('FileRealmLoginIT')
+
 // The same tests, with an overlay: the test JVMs host GlassFish through the static shell of the Full ZIP, which
 // serves HTTPS. From GlassFish 9 on, Mojarra comes as its API and its implementation, which the pom then overlays
 // apart.
@@ -40,6 +51,7 @@ assert overlayLog.contains('Overlaid ')
 assert summary('one-jvm').contains('<skipped>0</skipped>')
 assert summary('two-jvms').contains('<completed>2</completed>')
 assert summary('manual').contains('<completed>12</completed>')
+ranAll('FileRealmLoginIT')
 assert records().isEmpty()
 
 // The invoker counts a script that returns anything but true or null as failed.

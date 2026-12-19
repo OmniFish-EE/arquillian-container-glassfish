@@ -4,4 +4,9 @@
 <!-- Not the default, the WAR's name: run prints the context root GlassFish reports. -->
 <glassfish-web-app>
     <context-root>/run-embedded-it</context-root>
+    <!-- The role of web.xml is the file realm's group. -->
+    <security-role-mapping>
+        <role-name>g1</role-name>
+        <group-name>g1</group-name>
+    </security-role-mapping>
 </glassfish-web-app>
