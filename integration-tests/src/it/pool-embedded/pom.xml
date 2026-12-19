@@ -115,10 +115,15 @@
                         pool.it.sysprop=present
                     </systemProperties>
                     <maxHeapSize>1g</maxHeapSize>
-                    <!-- create-file-user needs the file realm's keyfile, which Embedded's domain lacks of its own. -->
+                    <!--
+                        create-file-user needs the file realm's keyfile, which Embedded's domain lacks of its own.
+                        It's written as for asadmin, with the password file in front, which the child gets after
+                        the subcommand: in front, GlassFish would take it for its own option, with the next
+                        command, which the test checks, as its value.
+                    -->
                     <postBootCommands>
+                        --passwordfile ${project.basedir}/password.txt create-file-user --groups g1 alice
                         create-system-properties pool.it.postboot=applied
-                        create-file-user --groups g1 alice --passwordfile ${project.basedir}/password.txt
                     </postBootCommands>
                     <postStartCommands>
                         create-system-properties "pool.it.poststart=applied after start"

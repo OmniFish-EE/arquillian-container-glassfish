@@ -37,7 +37,10 @@ import ee.omnifish.glassfish.admin.PostBootCommands;
  *
  * <p>GlassFish splits each startup command where it has whitespace that no
  * backslash precedes, and doesn't read quotes, so the words of a command,
- * which quotes may group, are passed with their whitespace escaped.
+ * which quotes may group, are passed with their whitespace escaped. And it
+ * takes an argument that starts with {@code -} for an option of its own,
+ * with the next argument as its value, so each command is passed with its
+ * subcommand first ({@link #words}).
  */
 public final class EmbeddedCommand {
 
@@ -193,7 +196,7 @@ public final class EmbeddedCommand {
         }
         line.add("--noInfo=true");
         for (String command : commands) {
-            line.add(escape(PostBootCommands.words(command)));
+            line.add(escape(words(command)));
         }
         List<String> deploy = new ArrayList<>(List.of("deploy"));
         if (name != null) {
@@ -244,6 +247,20 @@ public final class EmbeddedCommand {
         }
 
         return new ArrayList<>(options);
+    }
+
+    /**
+     * The words of the startup command {@code command}, with the subcommand
+     * first, and a {@code --passwordfile} right after it, also when the
+     * command puts it in front, as {@code asadmin} takes it; see
+     * {@link PostBootCommands#subcommandFirst}. In front, GlassFish would
+     * take it for an option of its own, and the next command for its value.
+     *
+     * @throws IllegalArgumentException if a quote isn't closed, or the
+     *         command has more than one {@code --passwordfile}
+     */
+    static List<String> words(String command) {
+        return PostBootCommands.subcommandFirst(PostBootCommands.words(command));
     }
 
     /**

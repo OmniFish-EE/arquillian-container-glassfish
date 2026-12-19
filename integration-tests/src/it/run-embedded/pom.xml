@@ -53,13 +53,15 @@
                     <edition>embedded</edition>
                     <version>${glassfish.version}</version>
                     <!--
-                        Quoted, as the value has spaces. The query comes before the plugin's own deploy and query of
-                        the context root.
+                        The password file in front, as for asadmin, goes after the subcommand: in front, GlassFish
+                        would take it for its own option, with the next command, which verify.groovy checks, as
+                        its value. Quoted, as the value has spaces. The query comes before the plugin's own deploy
+                        and query of the context root.
                     -->
                     <postBootCommands>
+                        --passwordfile ${project.basedir}/password.txt create-file-user --groups g1 alice
                         create-system-properties run.marker="from a post-boot command"
                         get configs.config.server-config.network-config.network-listeners.network-listener.http-listener.port
-                        create-file-user --groups g1 alice --passwordfile ${project.basedir}/password.txt
                     </postBootCommands>
                     <!-- The CA verify.groovy makes, which signed the server key it serves HTTPS with. -->
                     <trustedCerts>
