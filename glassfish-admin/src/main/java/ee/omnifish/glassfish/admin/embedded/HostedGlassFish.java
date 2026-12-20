@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,6 +157,11 @@ public final class HostedGlassFish implements AutoCloseable {
             return this;
         }
 
+        /** The system properties of the JVM while GlassFish runs. Package-private for unit tests. */
+        Map<String, String> systemProperties() {
+            return Collections.unmodifiableMap(systemProperties);
+        }
+
         /** Each {@code key=value} of {@code properties} as a system property of the JVM while GlassFish runs. */
         public Settings systemProperties(List<String> properties) {
             for (String property : properties) {
@@ -185,7 +191,10 @@ public final class HostedGlassFish implements AutoCloseable {
          * domain directory, HTTP, and HTTPS except for the JAR, which has no
          * server key, the RMI registry's port when the IIOP and JMS ports
          * move, and for the JAR, the truststore copy in the working directory.
-         * The start waits {@link #LISTENER_TIMEOUT} for HTTP and HTTPS.
+         * The domain directory's {@code login.conf} is the JVM's JAAS login
+         * configuration, unless the JVM has one: GlassFish's own would be
+         * empty. A system property set after this one replaces it. The start
+         * waits {@link #LISTENER_TIMEOUT} for HTTP and HTTPS.
          */
         public static Settings of(EmbeddedGlassFish glassfish, EmbeddedWorkDir workDir, EmbeddedPorts ports) {
             Settings settings = new Settings()
@@ -197,6 +206,10 @@ public final class HostedGlassFish implements AutoCloseable {
             }
             if (ports.movesOthers()) {
                 settings.systemProperty(EmbeddedCommand.JMS_RMI_PORT_PROPERTY, String.valueOf(ports.jmsRmi()));
+            }
+            if (System.getProperty(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY) == null) {
+                settings.systemProperty(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY,
+                        workDir.loginConf().toAbsolutePath().toString());
             }
             if (glassfish.isJar() && glassfish.trustStore() != null) {
                 settings.trustStore(workDir.dir().resolve(EmbeddedWorkDir.TRUST_STORE),

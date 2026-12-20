@@ -41,6 +41,9 @@ class EmbeddedCommandTest {
     private static final EmbeddedPorts SLOT = EmbeddedPorts.of(14849, 14850, 14857, 14851, 14852, 14853, 14854,
             14855);
 
+    /** The domain directory's login.conf, relative to the child's working directory. */
+    private static final String LOGIN_CONFIG = "-Djava.security.auth.login.config=domain/config/login.conf";
+
     @TempDir
     Path tmp;
 
@@ -53,7 +56,7 @@ class EmbeddedCommandTest {
 
         assertThat(line.get(0), endsWith(File.separator + "bin" + File.separator
                 + (File.separatorChar == '\\' ? "java.exe" : "java")));
-        assertThat(line.subList(1, line.size()), contains("-jar", jar.toAbsolutePath().toString(),
+        assertThat(line.subList(1, line.size()), contains(LOGIN_CONFIG, "-jar", jar.toAbsolutePath().toString(),
                 "--domainDir=domain", "--httpPort=8080", "--noInfo=true", "deploy shop.war",
                 EmbeddedCommand.CONTEXT_ROOT_QUERY));
     }
@@ -71,7 +74,7 @@ class EmbeddedCommandTest {
         List<String> line = new EmbeddedCommand(EmbeddedGlassFish.jar(tmp, jar, trustStore, "secret"), "shop.war",
                 true).build();
 
-        assertThat(line.subList(1, 4), contains("-Djavax.net.ssl.trustStore=cacerts.p12",
+        assertThat(line.subList(2, 5), contains("-Djavax.net.ssl.trustStore=cacerts.p12",
                 "-Djavax.net.ssl.trustStorePassword=changeit", "-jar"));
     }
 
@@ -83,10 +86,10 @@ class EmbeddedCommandTest {
                 .build();
         List<String> suspend = new EmbeddedCommand(glassfish, "shop.war", true).debug(false, true).build();
 
-        assertThat(debug.subList(1, 4), contains(
+        assertThat(debug.subList(2, 5), contains(
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=localhost:9009",
                 "-Djava.util.logging.SimpleFormatter.format=%5$s%6$s%n", "-jar"));
-        assertThat(suspend.get(1), equalTo(
+        assertThat(suspend.get(2), equalTo(
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:9009"));
     }
 
@@ -99,6 +102,7 @@ class EmbeddedCommandTest {
 
         Path glassfish = home.toAbsolutePath().resolve("glassfish");
         assertThat(line.subList(1, line.size()), contains(
+                LOGIN_CONFIG,
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.naming/javax.naming.spi=ALL-UNNAMED",
                 "--add-exports=java.base/jdk.internal.loader=ALL-UNNAMED",
@@ -135,10 +139,26 @@ class EmbeddedCommandTest {
                 .jvmOptions(List.of("-Xmx1g", "-Dpool.marker=a b"))
                 .build();
 
-        assertThat(line.subList(1, 9), contains("-Xmx1g", "-Dpool.marker=a b",
+        assertThat(line.subList(1, 10), contains(LOGIN_CONFIG, "-Xmx1g", "-Dpool.marker=a b",
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=localhost:14857",
                 "-Dcom.sun.enterprise.connectors.system.mq.rmiport=14855",
                 "-jar", jar.toAbsolutePath().toString(), "--domainDir=domain", "--httpPort=14849"));
+    }
+
+    /**
+     * GlassFish's own login.conf would be empty, so the child's is its domain
+     * directory's, unless the JVM options give another, which comes later,
+     * and wins.
+     */
+    @Test
+    void theJvmOptionsMayGiveAnotherLoginConf() throws IOException {
+        List<String> line = new EmbeddedCommand(EmbeddedGlassFish.jar(tmp, tmp.resolve("embedded.jar"), null, null),
+                "shop.war", true)
+                .jvmOptions(List.of("-Djava.security.auth.login.config=/my/login.conf"))
+                .build();
+
+        assertThat(line.subList(1, 4), contains(LOGIN_CONFIG, "-Djava.security.auth.login.config=/my/login.conf",
+                "-jar"));
     }
 
     @Test

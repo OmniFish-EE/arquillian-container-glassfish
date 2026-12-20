@@ -55,6 +55,14 @@ import static java.lang.System.Logger.Level.DEBUG;
  * points the {@code file} realm at it, and without it,
  * {@code create-file-user} fails.
  *
+ * <p>Every domain directory has a {@code login.conf} too, with the login
+ * modules of GlassFish's realms, unless an instance root brings one: an
+ * install's {@code domain1}'s, or else that of GlassFish's domain template.
+ * Since GlassFish 7.1.0, Embedded has none of its own, and points
+ * {@code java.security.auth.login.config}, unless it's set, at an empty one,
+ * so a login to the {@code file} realm fails. The JVM that runs GlassFish
+ * sets it to this one ({@link #LOGIN_CONF}).
+ *
  * <p>A JVM that hosts GlassFish itself gets one too ({@link #forHost}), named
  * after itself and its how-manieth GlassFish it is, {@code run-<pid>-<n>},
  * whose domain directory is the instance root it boots on, for either form,
@@ -79,6 +87,15 @@ public final class EmbeddedWorkDir implements AutoCloseable {
 
     /** The password of the child's truststore: GlassFish's master password. */
     public static final String TRUST_STORE_PASSWORD = TrustStores.MASTER_PASSWORD;
+
+    /** The JAAS login configuration of the domain directory, relative to it. */
+    public static final String LOGIN_CONF = "config/login.conf";
+
+    /** The system property that names the JAAS login configuration. */
+    public static final String LOGIN_CONFIG_PROPERTY = "java.security.auth.login.config";
+
+    /** The {@code login.conf} of GlassFish's domain template, for a domain directory without one. */
+    private static final String TEMPLATE_LOGIN_CONF = "login.conf";
 
     /** Embedded's own {@code domain.xml}, in the JAR and in an install's {@code modules/kernel.jar}. */
     static final String EMBEDDED_DOMAIN_XML = "org/glassfish/embed/domain.xml";
@@ -109,7 +126,8 @@ public final class EmbeddedWorkDir implements AutoCloseable {
      * {@code archive}, a domain directory, and for the JAR, a copy of its
      * truststore, if it has one, as {@link #TRUST_STORE}. The domain
      * directory has Embedded's own {@code domain.xml}, an empty
-     * {@code keyfile} and an empty {@code docroot}, and for an install,
+     * {@code keyfile}, a {@code login.conf} and an empty {@code docroot},
+     * and for an install,
      * {@code domain1}'s {@code keystore.p12}, which holds the HTTPS
      * listener's key, and a copy of the install's truststore as
      * {@code cacerts.p12}. Package-private for unit tests.
@@ -183,7 +201,8 @@ public final class EmbeddedWorkDir implements AutoCloseable {
      * A domain directory: Embedded's own {@code domain.xml}, or that of an
      * instance root or a {@code domain.xml} of the user's own, with the IIOP
      * and JMS ports of {@code ports} when it moves them, a {@code keyfile},
-     * empty unless the instance root brings one, and a {@code docroot}. An
+     * empty unless the instance root brings one, a {@code login.conf}, unless
+     * it brings one, and a {@code docroot}. An
      * install's also has {@code domain1}'s keystore,
      * unless the instance root brings one, and a copy of the truststore; the
      * JAR keeps selecting its truststore with {@code javax.net.ssl.trustStore}.
@@ -207,6 +226,10 @@ public final class EmbeddedWorkDir implements AutoCloseable {
         Path keyFile = config.resolve("keyfile");
         if (!Files.exists(keyFile)) {
             Files.createFile(keyFile);
+        }
+        Path loginConf = domain.resolve(LOGIN_CONF);
+        if (!Files.exists(loginConf)) {
+            copyLoginConf(glassfish, loginConf);
         }
         if (ports.movesOthers()) {
             DomainXmlEditor.setIiopAndJmsPorts(domainXml, ports.iiop(), ports.iiopSsl(), ports.iiopMutualAuth(),
@@ -233,6 +256,27 @@ public final class EmbeddedWorkDir implements AutoCloseable {
             try (InputStream in = zip.getInputStream(entry)) {
                 Files.copy(in, domainXml);
             }
+        }
+    }
+
+    /**
+     * An install's {@code domain1}'s {@code login.conf}, which suits its
+     * version, or else that of GlassFish's domain template.
+     */
+    private static void copyLoginConf(EmbeddedGlassFish glassfish, Path loginConf) throws IOException {
+        if (!glassfish.isJar()) {
+            Path installs = glassfish.domainConfig().resolve("login.conf");
+            if (Files.exists(installs)) {
+                Files.copy(installs, loginConf);
+                return;
+            }
+        }
+
+        try (InputStream in = EmbeddedWorkDir.class.getResourceAsStream(TEMPLATE_LOGIN_CONF)) {
+            if (in == null) {
+                throw new IOException(EmbeddedWorkDir.class.getName() + " has no " + TEMPLATE_LOGIN_CONF);
+            }
+            Files.copy(in, loginConf);
         }
     }
 
@@ -301,6 +345,11 @@ public final class EmbeddedWorkDir implements AutoCloseable {
     /** The domain directory, which a host boots on as its instance root. */
     public Path domainDir() {
         return dir.resolve(DOMAIN_DIR);
+    }
+
+    /** The domain directory's JAAS login configuration, {@link #LOGIN_CONF}. */
+    public Path loginConf() {
+        return domainDir().resolve(LOGIN_CONF);
     }
 
     /** The stage directory the child runs from, which records it while it runs. */

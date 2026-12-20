@@ -666,6 +666,11 @@ until Ctrl+C stops it.
   instead. GlassFish opens its truststore with its master password,
   `changeit`, so `run` gives GlassFish Embedded a copy with that password,
   whatever `<trustStorePassword>` the original has.
+- **Users of the `file` realm:** since 7.1.0, GlassFish Embedded has no
+  `keyfile` and no `login.conf` of its own, so `create-file-user` would fail,
+  and so would its users' logins. `run` gives it both: an empty `keyfile`,
+  and the static shell's `domain1`'s `login.conf`, or for the JAR, that of
+  GlassFish's domain template, as `java.security.auth.login.config`.
 - **Commands:** `postBootCommands`, then `postStartCommands`, run on every
   start, before the deploy: GlassFish Embedded keeps no domain between
   starts. A failed one ends the start, also with `failOnCommandError` set to

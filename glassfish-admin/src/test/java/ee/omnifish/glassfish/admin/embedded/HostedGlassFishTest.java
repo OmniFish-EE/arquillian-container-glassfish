@@ -13,6 +13,8 @@ package ee.omnifish.glassfish.admin.embedded;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.arrayContaining;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasEntry;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
@@ -71,6 +73,44 @@ class HostedGlassFishTest {
         assertThat(e.getMessage(), startsWith("GlassFish Embedded didn't start"));
         assertThat(System.getProperty("hosted.glassfish.test"), nullValue());
         assertThat(System.getProperty("javax.net.ssl.trustStore"), equalTo(trustStore));
+    }
+
+    /** GlassFish's own login.conf would be empty, so it gets its domain directory's. */
+    @Test
+    void glassFishLogsInWithItsDomainDirectorysLoginConf() throws IOException {
+        try (EmbeddedWorkDir workDir = hostWorkDir()) {
+            HostedGlassFish.Settings settings = HostedGlassFish.Settings.of(glassfish(), workDir,
+                    EmbeddedPorts.standard());
+
+            assertThat(settings.systemProperties(), hasEntry(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY,
+                    workDir.loginConf().toAbsolutePath().toString()));
+        }
+    }
+
+    /** A login configuration of the user's own, a system property set later, replaces it. */
+    @Test
+    void aLoginConfOfTheUsersOwnReplacesIt() throws IOException {
+        try (EmbeddedWorkDir workDir = hostWorkDir()) {
+            HostedGlassFish.Settings settings = HostedGlassFish.Settings.of(glassfish(), workDir,
+                    EmbeddedPorts.standard())
+                    .systemProperties(List.of(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY + "=/my/login.conf"));
+
+            assertThat(settings.systemProperties(), hasEntry(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY, "/my/login.conf"));
+        }
+    }
+
+    /** As does one the JVM has, which the settings then leave as it is. */
+    @Test
+    void theJvmsLoginConfIsKept() throws IOException {
+        System.setProperty(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY, "/jvm/login.conf");
+        try (EmbeddedWorkDir workDir = hostWorkDir()) {
+            HostedGlassFish.Settings settings = HostedGlassFish.Settings.of(glassfish(), workDir,
+                    EmbeddedPorts.standard());
+
+            assertThat(settings.systemProperties(), not(hasKey(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY)));
+        } finally {
+            System.clearProperty(EmbeddedWorkDir.LOGIN_CONFIG_PROPERTY);
+        }
     }
 
     /** One that didn't start doesn't count as the one the JVM hosts. */
@@ -201,6 +241,18 @@ class HostedGlassFishTest {
         Path services = Files.createDirectories(dir.resolve("META-INF/services"));
         Files.writeString(services.resolve(RuntimeBuilder.class.getName()), builder.getName());
         return new URLClassLoader(new URL[] {dir.toUri().toURL()}, getClass().getClassLoader());
+    }
+
+    private EmbeddedGlassFish glassfish() throws IOException {
+        Path jar = tmp.resolve("glassfish-embedded-all-8.0.5.jar");
+        if (!Files.exists(jar)) {
+            EmbeddedWorkDirTest.jar(jar, "<domain embedded=\"true\"/>");
+        }
+        return EmbeddedGlassFish.jar(tmp, jar, null, null);
+    }
+
+    private EmbeddedWorkDir hostWorkDir() throws IOException {
+        return EmbeddedWorkDir.forHost(tmp.resolve("work"), glassfish(), EmbeddedPorts.standard(), null, null);
     }
 
     private static int closedPort() throws IOException {

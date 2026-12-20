@@ -11,6 +11,7 @@
 package ee.omnifish.glassfish.admin.embedded;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -28,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyStore;
+import java.security.URIParameter;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.List;
@@ -35,6 +37,9 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+
+import javax.security.auth.login.AppConfigurationEntry;
+import javax.security.auth.login.Configuration;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -78,10 +83,11 @@ class EmbeddedWorkDirTest {
     /**
      * The JAR runs on a domain directory of its own also on the standard
      * ports, from its own domain.xml, with an empty keyfile, which the file
-     * realm needs for create-file-user.
+     * realm needs for create-file-user, and a login.conf, which a login to it
+     * needs.
      */
     @Test
-    void theJarsChildGetsADomainDirectoryWithAKeyfile() throws IOException {
+    void theJarsChildGetsADomainDirectoryWithAKeyfileAndALoginConf() throws Exception {
         Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
 
         try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive, jar(),
@@ -89,6 +95,41 @@ class EmbeddedWorkDirTest {
             Path config = workDir.domainDir().resolve("config");
             assertThat(Files.readString(config.resolve("domain.xml")), equalTo("<domain embedded=\"true\"/>"));
             assertThat(Files.size(config.resolve("keyfile")), equalTo(0L));
+            assertThat(workDir.loginConf(), equalTo(config.resolve("login.conf")));
+            assertThat(loginModules(workDir.loginConf(), "fileRealm"),
+                    contains("com.sun.enterprise.security.auth.login.FileLoginModule"));
+        }
+    }
+
+    /** The login.conf of GlassFish's domain template, which JAAS reads, with a login module for each realm. */
+    @Test
+    void theTemplatesLoginConfHasTheRealmsOfGlassFish() throws Exception {
+        Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
+
+        try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive, jar(),
+                STANDARD)) {
+            assertThat(loginModules(workDir.loginConf(), "ldapRealm"),
+                    contains("com.sun.enterprise.security.auth.login.LDAPLoginModule"));
+            assertThat(loginModules(workDir.loginConf(), "jdbcRealm"),
+                    contains("com.sun.enterprise.security.ee.authentication.glassfish.jdbc.JDBCLoginModule"));
+            assertThat(loginModules(workDir.loginConf(), "digestRealm"),
+                    contains("com.sun.enterprise.security.ee.authentication.glassfish.digest.DigestLoginModule"));
+            assertThat(loginModules(workDir.loginConf(), "pamRealm"),
+                    contains("com.sun.enterprise.security.ee.authentication.glassfish.pam.PamLoginModule"));
+        }
+    }
+
+    /** An install's static shell gets domain1's login.conf, which suits its version. */
+    @Test
+    void anInstallsChildGetsDomain1sLoginConf() throws Exception {
+        Path home = install(tmp.resolve("glassfish8"), "<domain embedded=\"true\"/>");
+        Files.writeString(home.resolve(EmbeddedGlassFish.DOMAIN_CONFIG).resolve("login.conf"), "logins of domain1");
+        Path archive = Files.writeString(tmp.resolve("shop.war"), "war");
+
+        try (EmbeddedWorkDir workDir = EmbeddedWorkDir.create(tmp.resolve("work"), OWNER, archive,
+                EmbeddedGlassFish.install(tmp, home, trustStore(tmp.resolve("custom.p12"), "secret"), "secret"),
+                STANDARD)) {
+            assertThat(Files.readString(workDir.loginConf()), equalTo("logins of domain1"));
         }
     }
 
@@ -118,7 +159,9 @@ class EmbeddedWorkDirTest {
                 EmbeddedGlassFish.install(tmp, home, trustStore, "secret"), STANDARD)) {
             Path domain = workDir.dir().resolve(EmbeddedWorkDir.DOMAIN_DIR);
             assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keyfile",
-                    "keystore.p12", "cacerts.p12"));
+                    "login.conf", "keystore.p12", "cacerts.p12"));
+            assertThat(loginModules(domain.resolve("config/login.conf"), "fileRealm"),
+                    contains("com.sun.enterprise.security.auth.login.FileLoginModule"));
             assertThat(Files.size(domain.resolve("config/keyfile")), equalTo(0L));
             assertThat(Files.readString(domain.resolve("config/domain.xml")), equalTo("<domain embedded=\"true\"/>"));
             assertThat(Files.readString(domain.resolve("config/keystore.p12")), equalTo("key of s1as"));
@@ -198,7 +241,7 @@ class EmbeddedWorkDirTest {
             Path domain = workDir.dir().resolve(EmbeddedWorkDir.DOMAIN_DIR);
             assertThat(names(workDir.dir()), containsInAnyOrder("shop.war", EmbeddedWorkDir.TRUST_STORE,
                     EmbeddedWorkDir.DOMAIN_DIR));
-            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keyfile"));
+            assertThat(names(domain.resolve("config")), containsInAnyOrder("domain.xml", "keyfile", "login.conf"));
             assertThat(Files.readString(domain.resolve("config/domain.xml")),
                     containsString("id=\"orb-listener-1\" port=\"14851\""));
             assertThat(Files.isDirectory(domain.resolve("docroot")), is(true));
@@ -237,6 +280,7 @@ class EmbeddedWorkDirTest {
         Files.writeString(template.resolve("config/domain.xml"), DOMAIN_XML);
         Files.writeString(template.resolve("config/keystore.p12"), "key of the user");
         Files.writeString(template.resolve("config/keyfile"), "users of the user");
+        Files.writeString(template.resolve("config/login.conf"), "logins of the user");
         Files.createDirectories(template.resolve("lib"));
         Files.writeString(template.resolve("lib/driver.jar"), "driver");
 
@@ -247,6 +291,7 @@ class EmbeddedWorkDirTest {
             assertThat(Files.readString(domain.resolve("lib/driver.jar")), equalTo("driver"));
             assertThat(Files.readString(domain.resolve("config/keystore.p12")), equalTo("key of the user"));
             assertThat(Files.readString(domain.resolve("config/keyfile")), equalTo("users of the user"));
+            assertThat(Files.readString(domain.resolve("config/login.conf")), equalTo("logins of the user"));
             assertThat(Files.readString(domain.resolve("config/domain.xml")), containsString("id=\"SSL\" port=\"14852\""));
             assertThat(load(domain.resolve("config/cacerts.p12"), "changeit").getCertificate("idp"),
                     equalTo(certificate()));
@@ -326,6 +371,14 @@ class EmbeddedWorkDirTest {
         try (InputStream in = Files.newInputStream(pem)) {
             return CertificateFactory.getInstance("X.509").generateCertificate(in);
         }
+    }
+
+    /** The login modules of {@code name} in {@code loginConf}, as JAAS reads them. */
+    private static List<String> loginModules(Path loginConf, String name) throws Exception {
+        AppConfigurationEntry[] entries = Configuration.getInstance("JavaLoginConfig",
+                new URIParameter(loginConf.toUri())).getAppConfigurationEntry(name);
+        assertThat(name, entries, not(nullValue()));
+        return Stream.of(entries).map(AppConfigurationEntry::getLoginModuleName).collect(Collectors.toList());
     }
 
     private static KeyStore load(Path trustStore, String password) throws Exception {
